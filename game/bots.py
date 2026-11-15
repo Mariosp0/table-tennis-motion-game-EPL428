@@ -49,9 +49,11 @@ class ScriptedBot:
         # The bot faces the player (towards -y); a right-hander's forehand is at -x.
         return "fh" if contact_x < 0 else "bh"
 
-    def swing(self, contact: ph.Ball, incoming_spin: float, player_weak_x: float | None) -> BotSwing:
+    def swing(self, contact: ph.Ball, incoming_spin: float, player_weak_x: float | None,
+              rel_x: float | None = None) -> BotSwing:
+        """rel_x: ball position relative to the bot's body (defaults to absolute x)."""
         lv, rng = self.level, self.rng
-        side = self.body_side(contact.x)
+        side = self.body_side(contact.x if rel_x is None else rel_x)
         if lv.strokes == "drives":
             cls = 1 if side == "fh" else 2
         elif lv.strokes == "drives+slice":

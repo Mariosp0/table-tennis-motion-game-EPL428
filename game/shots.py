@@ -89,16 +89,18 @@ def hit(contact: ph.Ball, hitter: str, cls: int, power: float, timing_err: float
     fwd = 1.0 if hitter == "player" else -1.0
     far_end = ph.TABLE_L if hitter == "player" else 0.0
 
-    # Side: early -> cross-court, late -> down the line, clean centre -> mixed.
+    # Direction follows timing: early -> cross-court, late -> down the line.
     s = 0.0 if timing_err is None else max(-1.0, min(1.0, timing_err / CLEAN_S))
     side_sign = 1.0 if contact.x >= 0 else -1.0
-    line_x, cross_x = side_sign * 0.30, -side_sign * 0.30
+    line_x, cross_x = side_sign * 0.50, -side_sign * 0.50
     t = (s + 1) / 2
-    tx = cross_x * (1 - t) + line_x * t + rng.gauss(0, 0.12)
+    tx = cross_x * (1 - t) + line_x * t + rng.gauss(0, 0.08)
     if aim_x is not None:
         tx = aim_x + rng.gauss(0, 0.08)
     tx = max(-0.62, min(0.62, tx))
-    depth = rng.uniform(0.55, 0.9) if not serve else rng.uniform(0.6, 0.8)
+    # Depth follows power: a harder swing lands deeper.
+    depth = 0.45 + 0.45 * power + rng.gauss(0, 0.06) if not serve else rng.uniform(0.6, 0.8)
+    depth = max(0.35, min(0.95, depth))
     ty = ph.HALF_L + fwd * depth * ph.HALF_L
 
     if error == "long":

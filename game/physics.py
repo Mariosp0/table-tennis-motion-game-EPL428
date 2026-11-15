@@ -167,3 +167,17 @@ def first_event(start: Ball, vel: tuple[float, float, float], spin: float) -> tu
             return ev[0]
         t += 1 / 120
     return ("floor", None)
+
+
+def predict_bounce(b: Ball, tmax: float = 3.0) -> tuple[float, float] | None:
+    """Where the ball will first touch the table, or None if it misses or hits the net."""
+    s = b.copy()
+    t = 0.0
+    while t < tmax and s.alive:
+        for kind, _ in step(s):
+            if kind == "bounce":
+                return s.x, s.y
+            if kind == "net":
+                return None
+        t += SUBSTEP
+    return None

@@ -1,10 +1,15 @@
-"""Match state: serves, rallies, rules, scoring. No drawing here.
+"""Match state: movement, serves, rallies, rules, scoring. No drawing here.
 
 Timing model: the board's swing message arrives about 0.3 s after the swing
 started. When the ball reaches the player's hitting point it is held there
 (at most MAX_WAIT_S) until a swing whose *onset* fits the timing window has
 arrived. The swing is judged against the ideal onset, LEAD_S before contact,
 so message delay never makes a hit late.
+
+Movement: both players stand behind their end line and move sideways at a
+limited speed. A ball further than REACH_M from the body is out of reach; past
+STRETCH_M it is a stretched shot with a higher error chance. Forehand and
+backhand are decided by the ball's side relative to the body.
 """
 from __future__ import annotations
 
@@ -24,8 +29,16 @@ LEAD_S = 0.12            # swing onset comes this long before ball contact
 MAX_WAIT_S = 0.60        # longest hold at the paddle while a swing message arrives
 MIN_CONFIDENCE = 0.60
 WIN_POINTS = 11
-POINT_PAUSE_S = 1.4
+POINT_PAUSE_S = 1.6
 BOT_SERVE_DELAY_S = 1.2
+REACH_M = 0.62           # body centre to ball, arm plus paddle
+STRETCH_M = 0.45
+STRETCH_ERROR = 0.15
+PLAYER_SPEED = 3.0       # m/s sideways
+PLAYER_ACCEL = 16.0      # m/s^2
+BODY_LIMIT = 1.5         # how far the players can move from the centre line
+BOT_SPEED = {"easy": 1.8, "medium": 2.4, "hard": 3.0}
+SWING_ANIM_S = 0.28
 
 
 @dataclass
@@ -34,6 +47,7 @@ class Pending:
     contact_time: float
     ideal_onset: float
     ball: ph.Ball
+    reach: float          # signed distance from the body centre to the ball
 
 
 @dataclass
@@ -56,7 +70,7 @@ class Stats:
 
 class Match:
     def __init__(self, level: str = "easy", rng: random.Random | None = None, hand: str = "R",
-                 time_scale: float = 1.0, log: RallyLog | None = None) -> None:
+                 time_scale: float = 1.0, log: RallyLog | None = None, auto_move: bool = False) -> None:
         self.rng = rng or random.Random()
         self.level_key = level
         self.level = LEVELS[level]
@@ -64,48 +78,58 @@ class Match:
         self.hand_sign = 1.0 if hand.upper() == "R" else -1.0
         self.time_scale = time_scale
         self.log = log
+        self.auto_move = auto_move
         self.score = {"player": 0, "bot": 0}
         self.state = "serve"          # serve | rally | point | over
         self.server = "player"
         self.winner: str | None = None
         self.timer = 0.0
+        self.body = {"player": 0.0, "bot": 0.0}      # sideways position of each body
+        self.body_v = {"player": 0.0, "bot": 0.0}
+        self.move_axis = 0.0
         self.ball = self._serve_ball()
         self.hitter = "player"
         self.receiver = "bot"
         self.bounces_recv = 0
         self.net_touched = False
-        self.serving_shot = False
         self.apex = 0.0
         self.pending: Pending | None = None
-        self.predicted: tuple[float, ph.Ball] | None = None   # (ideal onset, ball at contact) for the cue ring
+        self.predicted: tuple[float, ph.Ball] | None = None   # (ideal onset, ball at contact) for the cue
         self.bot_target_x = 0.0
+        self.landing: tuple[float, float, str] | None = None  # predicted first bounce (x, y, hitter)
+        self.bounce_marks: deque = deque(maxlen=8)            # (x, y, time)
+        self.swing_anim: dict[str, tuple[int, float]] = {}    # side -> (stroke, start time)
         self.swings: list[SwingEvent] = []
         self.events: list[tuple] = []          # for sounds and effects: (kind, x, y, z)
-        self.trail: deque = deque(maxlen=16)
+        self.trail: deque = deque(maxlen=18)
         self.feedback: Feedback | None = None
         self.banner: Feedback | None = None
         self.last_stroke: tuple[str, float, float] | None = None   # name, confidence, power
-        self.paddle = {"player": [0.25 * self.hand_sign, 0.15], "bot": [-0.25, 0.15]}
+        self.paddle = {"player": [0.3 * self.hand_sign, 0.15], "bot": [-0.3, 0.15]}
         self.rally = 0
         self.side_stats = {"fh": [0, 0], "bh": [0, 0]}   # [returned, attempts]
         self.stats = Stats()
         self.hint_time = -10.0
+        self.now = 0.0
 
     # ---- Helpers -------------------------------------------------------------
     def _serve_ball(self) -> ph.Ball:
         if self.server == "player":
-            return ph.Ball(0.28 * self.hand_sign, -0.12, 0.24)
-        return ph.Ball(-0.28, ph.TABLE_L + 0.12, 0.24)
+            return ph.Ball(self.body["player"] + 0.3 * self.hand_sign, -0.12, 0.24)
+        return ph.Ball(self.body["bot"] - 0.3, ph.TABLE_L + 0.12, 0.24)
+
+    def set_move(self, axis: float) -> None:
+        self.move_axis = max(-1.0, min(1.0, axis))
 
     def player_side(self, x: float) -> str:
-        return "fh" if x * self.hand_sign >= 0 else "bh"
+        return "fh" if (x - self.body["player"]) * self.hand_sign >= 0 else "bh"
 
     def player_weak_x(self) -> float:
         def rate(s):
             ok, n = self.side_stats[s]
             return (ok + 1) / (n + 2)
         weak = "fh" if rate("fh") < rate("bh") else "bh"
-        return (0.42 if weak == "fh" else -0.42) * self.hand_sign
+        return (0.45 if weak == "fh" else -0.45) * self.hand_sign
 
     def _set_feedback(self, text: str, sub: str, color, now: float) -> None:
         self.feedback = Feedback(text, sub, color, now)
@@ -121,6 +145,8 @@ class Match:
         self.rally += 1
         self.events.append(("hit", b.x, b.y, b.z))
         self.predicted = None
+        land = ph.predict_bounce(b)
+        self.landing = (land[0], land[1], hitter) if land else None
         pred = ph.predict_contact(b, self.receiver)
         if pred is not None:
             t, cb = pred
@@ -128,10 +154,12 @@ class Match:
                 self.predicted = (now + t / self.time_scale - LEAD_S, cb)
             else:
                 self.bot_target_x = cb.x
+        elif self.receiver == "bot":
+            self.bot_target_x = self.body["bot"]
 
     # ---- Scoring -------------------------------------------------------------
     def _point(self, winner: str, reason: str, now: float) -> None:
-        if self.state != "rally" and self.state != "serve":
+        if self.state not in ("rally", "serve"):
             return
         self.score[winner] += 1
         self.stats.longest_rally = max(self.stats.longest_rally, self.rally)
@@ -139,6 +167,7 @@ class Match:
         self.timer = 0.0
         self.pending = None
         self.predicted = None
+        self.landing = None
         who = "YOU" if winner == "player" else "BOT"
         self.banner = Feedback(f"POINT {who}", reason, (90, 220, 130) if winner == "player" else (240, 110, 100), now)
         self.events.append(("point", winner, 0, 0))
@@ -159,6 +188,7 @@ class Match:
 
     # ---- Update --------------------------------------------------------------
     def update(self, now: float, dt: float, new_swings: list[SwingEvent]) -> None:
+        self.now = now
         self.events = []
         self.swings += new_swings
         self.swings = [s for s in self.swings if s.onset > now - 3.0]
@@ -168,6 +198,7 @@ class Match:
             name = "Auto" if s.cls == AUTO_CLASS else P.CLASS_LABELS[s.cls] if 0 <= s.cls < 6 else "?"
             self.last_stroke = (name, s.confidence, s.power)
 
+        self._move_bodies(dt)
         if self.state == "serve":
             self._update_serve(now)
         elif self.state == "rally":
@@ -182,14 +213,19 @@ class Match:
                 self.ball = self._serve_ball()
                 self.trail.clear()
                 self.swings = []
-        self._move_paddles(dt)
+        self._move_paddles(dt, now)
 
     def _usable(self, s: SwingEvent) -> bool:
         return s.cls == AUTO_CLASS or (1 <= s.cls <= 5 and s.confidence >= MIN_CONFIDENCE)
 
     def _update_serve(self, now: float) -> None:
         b = self.ball
-        b.z = 0.24 + 0.07 * abs(math.sin(self.timer * 3.0))     # ball bouncing in the hand
+        # The server holds the ball beside their body, bouncing it in the hand.
+        if self.server == "player":
+            b.x = self.body["player"] + 0.3 * self.hand_sign
+        else:
+            b.x = self.body["bot"] - 0.3
+        b.z = 0.24 + 0.07 * abs(math.sin(self.timer * 3.0))
         if self.server == "player":
             for s in self.swings:
                 if not self._usable(s):
@@ -202,7 +238,7 @@ class Match:
                     continue
                 shot = shots.hit(b, "player", cls, s.power, None, "fh", 0.0, 1.0, self.rng, serve=True)
                 self.swings = []
-                self.serving_shot = True
+                self.swing_anim["player"] = (cls, now)
                 self._launch(shot, "player", now)
                 self.state = "rally"
                 return
@@ -210,7 +246,7 @@ class Match:
         elif self.timer > BOT_SERVE_DELAY_S:
             shot = shots.hit(b, "bot", 1, self.rng.uniform(0.4, 0.8), None, "fh", 0.0, 1.0, self.rng,
                              speed_mult=self.level.speed, force_error=self.bot.serve_fault(), serve=True)
-            self.serving_shot = True
+            self.swing_anim["bot"] = (1, now)
             self._launch(shot, "bot", now)
             self.state = "rally"
 
@@ -229,6 +265,9 @@ class Match:
             for kind, side in ph.step(b):
                 if kind == "bounce":
                     self.events.append(("bounce", b.x, b.y, b.z))
+                    self.bounce_marks.append((b.x, b.y, now))
+                elif kind == "net":
+                    self.events.append(("net", b.x, b.y, b.z))
                 if rules:
                     self._rule(kind, side, now)
             if self.bounces_recv >= 1:
@@ -240,13 +279,12 @@ class Match:
                 if ph.contact_ready(b, self.receiver, self.bounces_recv):
                     t_contact = now - dt + (k + 1) * ph.SUBSTEP / self.time_scale
                     if self.receiver == "player":
-                        self.pending = Pending(t_contact, t_contact - LEAD_S, b.copy())
+                        self.pending = Pending(t_contact, t_contact - LEAD_S, b.copy(),
+                                               b.x - self.body["player"])
                         self._resolve_pending(now)
                     else:
                         self._bot_hit(now)
                     break
-            if self.state not in ("rally", "point", "over"):
-                break
         self.trail.append((b.x, b.y, b.z))
 
     def _rule(self, kind: str, side: str | None, now: float) -> None:
@@ -257,7 +295,6 @@ class Match:
         elif kind == "bounce":
             if side == self.receiver:
                 self.bounces_recv += 1
-                self.serving_shot = False
                 if self.bounces_recv >= 2:
                     self._point(self.hitter, "Double bounce", now)
             else:
@@ -265,16 +302,30 @@ class Match:
 
     def _dead_ball(self, now: float) -> None:
         if self.bounces_recv == 0:
-            reason = "Net" if self.net_touched else "Out"
-            self._point(self.receiver, reason, now)
+            self._point(self.receiver, "Net" if self.net_touched else "Out", now)
         else:
             self._point(self.hitter, "Winner", now)
 
     # ---- Player contact ------------------------------------------------------
+    def _miss(self, why: str, now: float) -> None:
+        p = self.pending
+        side = self.player_side(p.ball.x)
+        self.side_stats[side][1] += 1
+        self.stats.misses += 1
+        self._set_feedback("MISS", why, (240, 100, 90), now)
+        self._log(p.ball, None, None, why)
+        self.pending = None
+        self.ball = p.ball.copy()
+        self.swings = []
+        self._point("bot", f"Missed: {why}", now)
+
     def _resolve_pending(self, now: float) -> None:
         p = self.pending
         assert p is not None
         self.ball.x, self.ball.y, self.ball.z = p.ball.x, p.ball.y, p.ball.z
+        if abs(p.reach) > REACH_M:
+            self._miss(f"out of reach ({abs(p.reach):.1f} m), move to the ball", now)
+            return
         best, best_err = None, None
         for s in self.swings:
             if not self._usable(s):
@@ -287,7 +338,6 @@ class Match:
             return
         if now - p.contact_time < MAX_WAIT_S:
             return
-        # Missed: say why.
         errs = [s.onset - p.ideal_onset for s in self.swings if self._usable(s)
                 and -1.0 < s.onset - p.ideal_onset < 0.8]
         if errs:
@@ -297,22 +347,16 @@ class Match:
             why = "stroke not recognised"
         else:
             why = "no swing"
-        side = self.player_side(p.ball.x)
-        self.side_stats[side][1] += 1
-        self.stats.misses += 1
-        self._set_feedback("MISS", why, (240, 100, 90), now)
-        self._log(p.ball, None, None, why)
-        self.pending = None
-        self.ball = p.ball.copy()
-        self.swings = []
-        self._point("bot", f"Missed: {why}", now)
+        self._miss(why, now)
 
     def _player_hit(self, s: SwingEvent, err: float, now: float) -> None:
         p = self.pending
         contact = p.ball
         side = self.player_side(contact.x)
         cls = s.cls if s.cls != AUTO_CLASS else (1 if side == "fh" else 2)
-        shot = shots.hit(contact, "player", cls, s.power, err, side, contact.spin, self.apex, self.rng)
+        stretched = abs(p.reach) > STRETCH_M
+        shot = shots.hit(contact, "player", cls, s.power, err, side, contact.spin, self.apex, self.rng,
+                         extra_error=STRETCH_ERROR if stretched else 0.0)
         self.pending = None
         self.swings = [x for x in self.swings if x.onset > s.onset + 0.25]
         self.side_stats[side][1] += 1
@@ -323,43 +367,88 @@ class Match:
         self.stats.hits += 1
         self.stats.timing_abs_ms.append(abs(err) * 1000)
         ms = f"{'early' if err < 0 else 'late'} {abs(err) * 1000:.0f} ms"
+        direction = "cross-court" if err < -0.04 else "down the line" if err > 0.04 else "middle"
+        sub = f"{ms}  ·  {direction}" + ("  ·  stretched" if stretched else "")
         if shot.grade == "clean":
             self.stats.clean += 1
             label = "PERFECT" if abs(err) <= 0.04 else "GOOD"
-            self._set_feedback(label, ms, (110, 230, 140), now)
+            self._set_feedback(label, sub, (110, 230, 140), now)
         else:
             self.stats.weak += 1
-            self._set_feedback("WEAK", ms, (245, 190, 80), now)
+            self._set_feedback("WEAK", sub, (245, 190, 80), now)
         name = shots.STROKES[cls].name if s.cls != AUTO_CLASS else f"Auto {shots.STROKES[cls].short}"
         self.last_stroke = (name, s.confidence, s.power)
+        self.swing_anim["player"] = (cls, now)
         self.ball = contact.copy()
         self._log(contact, cls, s, shot.grade + (f"/{shot.error}" if shot.error else ""), err)
         self._launch(shot, "player", now)
 
     def _bot_hit(self, now: float) -> None:
         b = self.ball
-        sw = self.bot.swing(b, b.spin, self.player_weak_x())
-        shot = shots.hit(b, "bot", sw.cls, sw.power, sw.timing_err, self.bot.body_side(b.x), b.spin, self.apex,
-                         self.rng, speed_mult=self.level.speed, force_error=sw.force_error, aim_x=sw.aim_x)
+        if abs(b.x - self.body["bot"]) > REACH_M:
+            self._point("player", "Winner: out of the bot's reach", now)
+            return
+        sw = self.bot.swing(b, b.spin, self.player_weak_x(), b.x - self.body["bot"])
+        stretched = abs(b.x - self.body["bot"]) > STRETCH_M
+        shot = shots.hit(b, "bot", sw.cls, sw.power, sw.timing_err, self.bot.body_side(b.x - self.body["bot"]),
+                         b.spin, self.apex, self.rng, speed_mult=self.level.speed, force_error=sw.force_error,
+                         aim_x=sw.aim_x, extra_error=STRETCH_ERROR if stretched else 0.0)
         if shot is None:
             self._point("player", "Bot missed", now)
             return
+        self.swing_anim["bot"] = (sw.cls, now)
         self._launch(shot, "bot", now)
 
     def _log(self, contact: ph.Ball, cls, s: SwingEvent | None, outcome: str, err: float | None = None) -> None:
         if self.log is None:
             return
         self.log.write(incoming_speed=f"{contact.speed_h():.2f}", incoming_spin=f"{contact.spin:.2f}",
-                       bounce_depth=f"{contact.y:.2f}", contact_x=f"{contact.x:.2f}", contact_z=f"{contact.z:.2f}",
+                       bounce_depth=f"{contact.y:.2f}", contact_x=f"{contact.x - self.body['player']:.2f}",
+                       contact_z=f"{contact.z:.2f}",
                        score_you=self.score["player"], score_opp=self.score["bot"],
                        stroke=cls if cls is not None else "", power=f"{s.power:.2f}" if s else "",
                        timing_err_ms=f"{err * 1000:.0f}" if err is not None else "", outcome=outcome)
 
-    # ---- Paddles ---------------------------------------------------------------
-    def _move_paddles(self, dt: float) -> None:
+    # ---- Movement ----------------------------------------------------------------
+    def _move_bodies(self, dt: float) -> None:
+        frozen = self.pending is not None
+        # Player: keys, or assist that walks towards the predicted contact.
+        if self.auto_move:
+            if self.predicted is not None and self.state == "rally":
+                goal = self.predicted[1].x - 0.35 * self.hand_sign * (1 if self.predicted[1].x >= self.body["player"] else -1)
+            else:
+                goal = 0.0
+            want = max(-1.0, min(1.0, (goal - self.body["player"]) * 4)) * PLAYER_SPEED
+        else:
+            want = self.move_axis * PLAYER_SPEED
+        if frozen:
+            want = 0.0
+        self._approach("player", want, PLAYER_ACCEL, dt)
+        # Bot: runs towards the predicted contact at its level's speed.
+        speed = BOT_SPEED[self.level_key]
+        if self.state == "rally" and self.receiver == "bot":
+            off = 0.3 if self.bot_target_x < self.body["bot"] else -0.3   # meet it on the forehand when it can
+            goal = self.bot_target_x + off * 0.5
+        else:
+            goal = 0.0
+        want = max(-1.0, min(1.0, (goal - self.body["bot"]) * 5)) * speed
+        self._approach("bot", want, 12.0, dt)
+
+    def _approach(self, who: str, want: float, accel: float, dt: float) -> None:
+        v = self.body_v[who]
+        dv = max(-accel * dt, min(accel * dt, want - v))
+        v += dv
+        x = self.body[who] + v * dt
+        if abs(x) > BODY_LIMIT:
+            x = math.copysign(BODY_LIMIT, x)
+            v = 0.0
+        self.body[who], self.body_v[who] = x, v
+
+    def _move_paddles(self, dt: float, now: float) -> None:
         b = self.ball
-        k = min(1.0, dt * 9)
-        # Player
+        k = min(1.0, dt * 12)
+        # Player paddle: reaches for the ball as far as the arm allows.
+        bx = self.body["player"]
         if self.pending is not None:
             tx, tz = self.pending.ball.x, self.pending.ball.z
         elif self.predicted is not None:
@@ -367,21 +456,39 @@ class Match:
         elif self.state == "serve" and self.server == "player":
             tx, tz = b.x + 0.05 * self.hand_sign, b.z - 0.05
         else:
-            tx, tz = 0.15 * self.hand_sign, 0.15
+            tx, tz = bx + 0.3 * self.hand_sign, 0.15
+        tx = bx + max(-REACH_M, min(REACH_M, tx - bx))
         pp = self.paddle["player"]
         pp[0] += (tx - pp[0]) * k
         pp[1] += (tz - pp[1]) * k
-        # Bot
+        # Bot paddle
+        bb = self.body["bot"]
         if self.state == "rally" and self.receiver == "bot":
             tx, tz = self.bot_target_x, max(0.08, min(0.5, b.z if b.y > ph.HALF_L else 0.18))
         elif self.state == "serve" and self.server == "bot":
             tx, tz = b.x - 0.05, b.z - 0.05
         else:
-            tx, tz = -0.15, 0.18
+            tx, tz = bb - 0.3, 0.18
+        tx = bb + max(-REACH_M, min(REACH_M, tx - bb))
         bp = self.paddle["bot"]
         bp[0] += (tx - bp[0]) * k
         bp[1] += (tz - bp[1]) * k
+        self.swing_anim = {k2: v for k2, v in self.swing_anim.items() if now - v[1] < SWING_ANIM_S}
 
     # ---- For the HUD -----------------------------------------------------------
     def board_score(self) -> tuple[int, int, bool]:
         return self.score["player"], self.score["bot"], self.state == "over"
+
+    def swing_offset(self, side: str, now: float) -> tuple[float, float, float]:
+        """Paddle offset (dx, dy, dz) for the swing animation; forward is towards the net."""
+        if side not in self.swing_anim:
+            return 0.0, 0.0, 0.0
+        cls, t0 = self.swing_anim[side]
+        p = max(0.0, min(1.0, (now - t0) / SWING_ANIM_S))
+        arc = math.sin(math.pi * p)            # out and back
+        fwd = (p - 0.35) * 0.55                # through the ball and forward
+        dz = {1: 0.0, 2: 0.0, 3: (p - 0.4) * 0.45, 4: (0.4 - p) * 0.35, 5: (0.5 - p) * 0.7}.get(cls, 0.0)
+        hand = self.hand_sign if side == "player" else -1.0
+        across = -hand * (p - 0.4) * 0.35       # follow-through across the body
+        sign = 1.0 if side == "player" else -1.0
+        return across, sign * fwd, dz + 0.05 * arc

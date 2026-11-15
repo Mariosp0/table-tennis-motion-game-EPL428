@@ -4,8 +4,9 @@
     python -m game.main --input board        # straight into a game with the board
     python -m game.main --input demo         # watch the auto player
 
-Keys: V switch view, P pause, Esc menu. Keyboard play: J F U V Space (see the
-input card); press = swing start, hold longer for more power.
+Keys: A/D or arrows move, V switch view, P pause, Esc menu. Keyboard strokes:
+J F U V Space (see the input card); press = swing start, hold for more power.
+Timing aims the shot (early = cross-court, late = down the line), power sets depth.
 """
 from __future__ import annotations
 
@@ -43,6 +44,7 @@ class App:
         self.clock = Clock(virtual=self.headless)
         self.rng = random.Random(args.seed)
         self.level = args.level
+        self.assist = args.move == "assist"
         self.input_name = INPUTS[args.input] if args.input else "Keyboard"
         self.input = None
         self._make_input()
@@ -62,7 +64,9 @@ class App:
 
     def _new_match(self) -> Match:
         log = RallyLog(self.input_name, self.level, enabled=self.input_name != "Demo" and not self.headless)
-        return Match(self.level, self.rng, hand=self.args.hand, time_scale=self.args.speed, log=log)
+        auto = self.assist or self.input_name == "Demo"
+        return Match(self.level, self.rng, hand=self.args.hand, time_scale=self.args.speed, log=log,
+                     auto_move=auto)
 
     def run(self) -> int:
         fps = pygame.time.Clock()
@@ -115,6 +119,8 @@ class App:
                     self._make_input()
             elif k == pygame.K_v:
                 self.renderer.toggle_view()
+            elif k == pygame.K_m:
+                self.assist = not self.assist
             elif k in (pygame.K_RETURN, pygame.K_KP_ENTER):
                 self.match = self._new_match()
                 self.screen_state = "play"
@@ -149,6 +155,10 @@ class App:
             ideal = m.predicted[0] if m.predicted else None
             cx = m.predicted[1].x if m.predicted else 0.0
             self.input.plan(ideal, cx, m.state == "serve" and m.server == "player", now)
+        keys = pygame.key.get_pressed()
+        right = keys[pygame.K_d] or keys[pygame.K_RIGHT]
+        left = keys[pygame.K_a] or keys[pygame.K_LEFT]
+        m.set_move(float(right) - float(left))
         m.update(now, dt, swings)
         for kind, *_ in m.events:
             self.sounds.play({"bounce": "bounce", "hit": "hit", "point": "point", "over": "over"}.get(kind, ""))
@@ -163,7 +173,7 @@ class App:
         self.renderer.draw(m, now, dt, status, keyboard, self.input.held_power(now),
                            hud=self.screen_state == "play")
         if self.screen_state == "menu":
-            self.renderer.menu(self.level, self.input_name, status)
+            self.renderer.menu(self.level, self.input_name, status, self.assist)
         elif self.screen_state == "over":
             self.renderer.game_over(m)
         elif self.paused:
@@ -178,6 +188,8 @@ def main() -> int:
     ap.add_argument("--hand", choices=["R", "L"], default="R")
     ap.add_argument("--speed", type=float, default=1.0, help="game speed; below 1 slows the ball")
     ap.add_argument("--view", choices=["3d", "top"], default="3d")
+    ap.add_argument("--move", choices=["keys", "assist"], default="keys",
+                    help="keys: move with A/D or arrows; assist: your player moves to the ball")
     ap.add_argument("--mute", action="store_true")
     ap.add_argument("--seed", type=int)
     ap.add_argument("--frames", type=int, help="headless test: run N frames with a virtual clock, then exit")

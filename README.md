@@ -77,10 +77,16 @@ python -m game.main --input board        # play with the board (switches it to P
 python -m game.main --input demo         # watch the auto player
 ```
 
-A ring closes on the point where you meet the ball: start your swing as it
-closes. Keyboard: J forehand drive, F backhand drive, U forehand topspin,
-V backhand slice, Space smash; hold longer for more power. V switches between
-the 3D view and the top-down view. Until the model is on the board, board
+An amber target shows where the bot's ball will bounce on your side, and a
+ghost paddle with a height line shows where you will meet it. Move with A/D or
+the arrow keys (with the board, use your free hand): your reach is about 0.6 m,
+shown by the rail behind your end line, and a ball beyond it is a miss. Start
+your swing as the ring closes on the ball. Timing aims the shot (early =
+cross-court, late = down the line) and power sets its depth; a cyan marker
+shows where it will land. Keyboard strokes: J forehand drive, F backhand drive,
+U forehand topspin, V backhand slice, Space smash; hold longer for more power.
+V switches between the 3D view and the top-down view; "Assist" movement in the
+menu moves your player automatically. Until the model is on the board, board
 swings are played as forehand or backhand drives depending on the ball's side,
 with your real timing and power.
 
@@ -93,9 +99,9 @@ _Steps 2 to 5 are filled in as they are built._
 | `game/physics.py` | Ball flight with drag and spin, bounce, net and out checks, shot aiming |
 | `game/shots.py` | Stroke table and timing rules: within 120 ms clean, 120-250 ms weak, over 250 ms miss; early goes cross-court, late down the line |
 | `game/bots.py` | Easy / medium / hard scripted opponents |
-| `game/match.py` | Serves, rally rules, scoring to 11 (win by 2, serve every 2 points) |
+| `game/match.py` | Movement and reach, serves, rally rules, scoring to 11 (win by 2, serve every 2 points) |
 | `game/link.py` | Keyboard, board and demo inputs; swing onset on the PC clock |
-| `game/render.py`, `sounds.py` | 3D and top-down views, HUD, synthesised sounds |
+| `game/render.py`, `sounds.py` | 3D arena and top-down views, landing and hitting guides, swing animation, HUD, sounds |
 | `game/rally_log.py` | Logs every return to `data/rallies/` for the learned bot |
 
 The board's swing message arrives about 0.3 s after the swing starts. The ball
