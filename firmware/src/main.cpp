@@ -149,7 +149,8 @@ static void drawScreen(uint32_t now) {
     switch (mode) {
     case MODE_RECORD:
         snprintf(l[0], 24, "REC  S%u  set %u", recPerson, recSet);
-        snprintf(l[1], 24, "%s", recPerson ? className(recClass) : radio.ssid());
+        if (recPerson) snprintf(l[1], 24, "%s", className(recClass));
+        else snprintf(l[1], 24, "%s", radio.hasPeer(now) ? radio.networkName() : radio.ipText().c_str());
         snprintf(l[2], 24, "Swings %lu", (unsigned long)recSwings);
         snprintf(l[3], 24, "Pkts %lu %s", (unsigned long)rawPackets, linkTxt);
         snprintf(l[4], 24, "Batt %d%%", battery);
@@ -181,10 +182,21 @@ void setup() {
     Lab3::initDisplay();
     imuReady = Lab3::initIMU();
     if (!imuReady) { Lab3::drawError("IMU ERROR", "check board"); for (;;) delay(1000); }
+    Lab3::clearDisplay(); Lab3::textLine(0, "Starting Wi-Fi..."); Lab3::sendDisplay();
     if (!radio.begin()) { Lab3::drawError("WIFI ERROR", "softAP failed"); for (;;) delay(1000); }
     modelReady = classifier.begin();
-    Serial.printf("Wi-Fi AP %s / %s, UDP %u, model %s\n",
-                  radio.ssid(), AP_PASSWORD, UDP_PORT, modelReady ? "loaded" : "none");
+    Serial.printf("Wi-Fi %s %s, IP %s, UDP %u, model %s\n",
+                  radio.station() ? "joined" : "hosting", radio.networkName(),
+                  radio.ipText().c_str(), UDP_PORT, modelReady ? "loaded" : "none");
+    {
+        char line[24];
+        Lab3::clearDisplay();
+        Lab3::textLine(0, radio.station() ? "Joined Wi-Fi" : "Hosting Wi-Fi");
+        snprintf(line, sizeof(line), "%s", radio.networkName()); Lab3::textLine(1, line);
+        snprintf(line, sizeof(line), "%s", radio.ipText().c_str()); Lab3::textLine(2, line);
+        Lab3::sendDisplay();
+        delay(1500);
+    }
     rawPkt.type = 'R';
     battery = Lab3::batteryPercent();
     if (!sampler.begin()) { Lab3::drawError("TASK ERROR", "sampler"); for (;;) delay(1000); }
@@ -227,6 +239,17 @@ void loop() {
     }
 
     if (now - lastBattery > 10000) { lastBattery = now; battery = Lab3::batteryPercent(); }
+    static uint32_t lastDiag = 0, lastDiagIndex = 0;
+    if (now - lastDiag >= 2000) {
+        const uint32_t idx = sampler.sampleIndex();
+        Serial.printf("[diag] %s %s ip=%s up=%d ch=%d rssi=%d | %lu Hz fails=%lu drops=%lu | peer=%d sent=%lu\n",
+                      radio.station() ? "joined" : "hosting", radio.networkName(), radio.ipText().c_str(),
+                      (int)radio.wifiUp(), (int)WiFi.channel(), radio.station() ? (int)WiFi.RSSI() : 0,
+                      (unsigned long)((idx - lastDiagIndex) * 1000UL / (now - lastDiag ? now - lastDiag : 1)),
+                      (unsigned long)sampler.readFailures(), (unsigned long)sampler.queueDrops(),
+                      (int)radio.hasPeer(now), (unsigned long)radio.sent());
+        lastDiag = now; lastDiagIndex = idx;
+    }
     if (now - lastStatus >= STATUS_PERIOD_MS) { lastStatus = now; sendStatus(now); }
 
     // Never refresh the OLED during a capture window: in Play mode the refresh

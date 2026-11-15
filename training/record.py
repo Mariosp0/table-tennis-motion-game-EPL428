@@ -1,7 +1,8 @@
 """Guided recording session (Step 1), and the 60 s link check from week 1.
 
-Join the board's Wi-Fi (TTPaddle-XXXX, password in firmware/src/config.h),
-put the board in Record mode (default after power-on), then:
+Either put the board on the PC's network (firmware/src/secrets.h) or join the
+board's own Wi-Fi TTPaddle-XXXX. The board is found automatically. Record mode
+is the default after power-on. Then:
 
     python -m training.record --check 60                 # week-1 checkpoint
     python -m training.record --session 1                # full session, ~25 min
@@ -205,7 +206,7 @@ def _record_none(link: BoardLink, seconds: int) -> list:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--board", default=P.BOARD_IP, help="board IP (127.0.0.1 for tools/fake_board.py)")
+    ap.add_argument("--board", default="auto", help="board IP, or auto (127.0.0.1 for tools/fake_board.py)")
     ap.add_argument("--port", type=int, default=P.UDP_PORT)
     ap.add_argument("--check", type=int, metavar="SECONDS", help="link check instead of a session")
     ap.add_argument("--session", type=int, help="session number 1..5, one per day")
@@ -223,11 +224,12 @@ def main() -> int:
 
     link = BoardLink(args.board, args.port, mode=P.MODE_RECORD).start()
     try:
-        print(f"Waiting for the board at {args.board}:{P.UDP_PORT} (join its Wi-Fi first)...")
+        print("Looking for the board..." if args.board == "auto" else f"Waiting for the board at {args.board}...")
         if not link.wait_connected(30):
-            print("No packets from the board. Is the PC on the TTPaddle network and the board in Record mode?")
+            print("No packets from the board. Is it powered, and on the same network as this PC?")
+            print("(Its OLED shows the network and IP it is using after power-on.)")
             return 2
-        print("Board connected.")
+        print(f"Board connected at {link.board_address()}.")
         return run_check(link, args.check) if args.check is not None else run_session(link, args)
     except KeyboardInterrupt:
         print("\nStopped.")

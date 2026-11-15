@@ -1,7 +1,13 @@
 """UDP connection to the board, used by the recorder, the live test and the game.
 
-The board hosts the Wi-Fi network. Join it from the PC, then this class sends
-a hello every second so the board knows where to send its packets.
+Two network setups work:
+- the board joins the same network as the PC (home router, phone hotspot), or
+- the board hosts TTPaddle-XXXX and the PC joins it (board at 192.168.4.1).
+
+With board_ip="auto" (the default) the PC finds the board by sending its hello
+to 192.168.4.1 and as a broadcast on every local network, then talks only to
+the address that answered. The hello repeats every second so the board keeps
+sending to this PC.
 """
 from __future__ import annotations
 
@@ -14,10 +20,13 @@ from . import protocol as P
 
 
 class BoardLink:
-    def __init__(self, board_ip: str = P.BOARD_IP, port: int = P.UDP_PORT, mode: int = P.MODE_KEEP):
-        self.addr = (board_ip, port)
+    def __init__(self, board_ip: str = "auto", port: int = P.UDP_PORT, mode: int = P.MODE_KEEP):
+        self.port = port
+        self.auto = board_ip == "auto"
+        self.addr = None if self.auto else (board_ip, port)
         self.mode = mode
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         self.sock.bind(("0.0.0.0", 0))
         self.sock.settimeout(0.2)
         self.samples: deque = deque()          # (index, t_ms, ax..gz) for Record mode
@@ -54,11 +63,27 @@ class BoardLink:
             time.sleep(0.1)
         return False
 
-    def send(self, data: bytes) -> None:
+    def board_address(self) -> str | None:
+        return self.addr[0] if self.addr else None
+
+    def _discovery_targets(self) -> list[str]:
+        targets = {P.BOARD_IP, "255.255.255.255"}
         try:
-            self.sock.sendto(data, self.addr)
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ip = info[4][0]
+                if not ip.startswith("127."):
+                    targets.add(ip.rsplit(".", 1)[0] + ".255")   # assumes a /24 network
         except OSError:
-            pass  # network not up yet; the hello loop keeps retrying
+            pass
+        return sorted(targets)
+
+    def send(self, data: bytes) -> None:
+        targets = [self.addr] if self.addr else [(t, self.port) for t in self._discovery_targets()]
+        for addr in targets:
+            try:
+                self.sock.sendto(data, addr)
+            except OSError:
+                pass  # network not up yet; the hello loop keeps retrying
 
     def set_mode(self, mode: int) -> None:
         self.mode = mode
@@ -84,7 +109,7 @@ class BoardLink:
     def _rx(self) -> None:
         while not self._stop.is_set():
             try:
-                data, _ = self.sock.recvfrom(2048)
+                data, sender = self.sock.recvfrom(2048)
             except (socket.timeout, OSError):
                 continue
             now = time.monotonic()
@@ -92,6 +117,8 @@ class BoardLink:
             if pkt is None:
                 continue
             self.last_packet_s = now
+            if self.addr is None:
+                self.addr = (sender[0], self.port)
             if isinstance(pkt, P.RawPacket):
                 with self._lock:
                     if self._next_index is not None and pkt.first_index > self._next_index:

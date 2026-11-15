@@ -23,3 +23,6 @@ Thumbs.db
 
 # Session quality-check plots (regenerate with make_windows --check)
 data/checks/
+
+# Wi-Fi credentials for the board
+firmware/src/secrets.h
