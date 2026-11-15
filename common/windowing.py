@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 
 RATE_HZ = 200
-ONSET_DPS = 250.0
+ONSET_DPS = 400.0         # tuned on the first recording: movement between strokes reaches ~450 dps
 ONSET_COUNT = 3
 PRE_SAMPLES = 40          # 0.2 s before onset
 POST_SAMPLES = 60         # 0.3 s from onset
@@ -88,6 +88,33 @@ def filler_onsets(n_samples: int, taken: list[int], want: int) -> list[int]:
         if len(out) == want:
             break
     return out
+
+
+CUE_BEFORE_S = 0.2        # a stroke may start slightly before the beep (anticipation)
+CUE_AFTER_S = 1.2         # ...or up to 1.2 s after it (reaction time)
+
+
+def match_cues(onsets: list[int], cues: list[int], rate: int = RATE_HZ):
+    """Split detections in a prompted stroke file into strokes and the rest.
+
+    For each beep (cue sample index), the first detection whose onset lies in
+    [cue - 0.2 s, cue + 1.2 s] is the stroke. Every other detection is a
+    recovery or stray movement and is labelled class 0 ("none").
+    Returns (stroke_onsets, other_onsets, missed_cue_count).
+    """
+    lo, hi = int(CUE_BEFORE_S * rate), int(CUE_AFTER_S * rate)
+    used: set[int] = set()
+    strokes: list[int] = []
+    missed = 0
+    for c in cues:
+        hit = next((o for o in onsets if o not in used and c - lo <= o <= c + hi), None)
+        if hit is None:
+            missed += 1
+        else:
+            used.add(hit)
+            strokes.append(hit)
+    others = [o for o in onsets if o not in used]
+    return strokes, others, missed
 
 
 def clipped(raw: np.ndarray) -> tuple[int, int]:

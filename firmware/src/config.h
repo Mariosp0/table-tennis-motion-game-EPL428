@@ -8,7 +8,7 @@ constexpr uint32_t SAMPLE_PERIOD_MS = 5;    // 200 samples/s
 constexpr uint32_t SAMPLE_QUEUE_LEN = 128;  // 0.64 s of slack between sampler and loop
 
 // ---- Swing detector (Play mode, and swing counting in Record mode) ---------
-constexpr float ONSET_DPS = 250.0f;         // rotation magnitude threshold
+constexpr float ONSET_DPS = 400.0f;         // rotation magnitude threshold, tuned on the first recording
 constexpr int ONSET_COUNT = 3;              // samples in a row above threshold (15 ms)
 constexpr int PRE_SAMPLES = 40;             // 0.2 s before onset at 200 Hz
 constexpr int POST_SAMPLES = 60;            // 0.3 s from onset (onset included)

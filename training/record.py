@@ -51,28 +51,39 @@ def say(line: str) -> None:
     sys.stdout.flush()
 
 
-def write_csv(path: Path, samples: list) -> None:
+def write_csv(path: Path, samples: list, cues: set[int] | None = None) -> None:
+    """cues: board sample indices at which a swing beep sounded (stroke sets only)."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    cues = cues or set()
     with path.open("w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["t_ms", *W.CHANNELS])
+        w.writerow(["t_ms", *W.CHANNELS, "cue"])
         for s in samples:
-            w.writerow([s[1], *(f"{v:.4f}" for v in s[2:8])])
+            w.writerow([s[1], *(f"{v:.4f}" for v in s[2:8]), 1 if s[0] in cues else 0])
+
+
+def cue_positions(samples: list, cues: set[int]) -> list[int]:
+    """Row positions of the cue samples within `samples`."""
+    return [i for i, s in enumerate(samples) if s[0] in cues]
 
 
 def as_array(samples: list) -> np.ndarray:
     return np.array([s[2:8] for s in samples], dtype=np.float64).reshape(-1, 6)
 
 
-def set_report(samples: list, expect: int | None) -> str:
+def set_report(samples: list, expect: int | None, cues: set[int] | None = None) -> str:
     raw = as_array(samples)
     if len(raw) == 0:
         return "NO DATA"
-    n = len(W.detect_onsets(raw))
+    onsets = W.detect_onsets(raw)
     acc_clip, gyr_clip = W.clipped(raw)
-    msg = f"{len(raw)} samples, {n} swings detected"
-    if expect is not None and n != expect:
-        msg += f" (expected {expect})"
+    if cues:
+        strokes, others, missed = W.match_cues(onsets, cue_positions(samples, cues))
+        msg = f"{len(raw)} samples, {len(strokes)}/{expect} strokes found, {len(others)} recoveries -> 'none'"
+        if missed:
+            msg += f", {missed} beeps without a stroke"
+    else:
+        msg = f"{len(raw)} samples, {len(onsets)} detections"
     if acc_clip or gyr_clip:
         msg += f", clipped samples acc={acc_clip} gyro={gyr_clip}"
     return msg
@@ -96,6 +107,9 @@ def run_check(link: BoardLink, seconds: int) -> int:
     link.reset_counters()
     samples = record_span(link, seconds, lambda left: say(f"  {left:5.1f} s left"))
     print()
+    check_csv = ROOT / "data" / "checks" / "link_check.csv"
+    write_csv(check_csv, samples)
+    print(f"Saved to {check_csv.relative_to(ROOT)}")
     raw = as_array(samples)
     lost = link.lost_samples
     total = len(samples) + lost
@@ -146,24 +160,26 @@ def run_session(link: BoardLink, args) -> int:
                 if cls == "none":
                     input(f"\n[{session}] NON-STROKE MOTION, {args.none_seconds} s. Keep moving, never swing. Enter to start")
                 else:
-                    input(f"\n[{session}] {title}  set {s}/{sets}: {args.swings} swings, one per beep. Enter to start")
+                    input(f"\n[{session}] {title}  set {s}/{sets}: {args.swings} swings, one per beep, "
+                          f"back to ready after each. Enter to start")
                 for k in (3, 2, 1):
                     say(f"  starting in {k}")
                     beep(660, 100)
                     time.sleep(1)
+                cues: set[int] = set()
                 if cls == "none":
                     samples = _record_none(link, args.none_seconds)
                 else:
-                    samples = _record_strokes(link, args.swings, args.interval)
+                    samples = _record_strokes(link, args.swings, args.interval, cues)
                 print()
                 expect = None if cls == "none" else args.swings
-                print("  ", set_report(samples, expect))
+                print("  ", set_report(samples, expect, cues))
                 if len(samples) < W.RATE_HZ:
                     input("  Almost no data arrived (link lost?). Enter to redo")
                     continue
                 ans = input("  Keep this set? [Y/n/r=redo] ").strip().lower()
                 if ans in ("", "y"):
-                    write_csv(path, samples)
+                    write_csv(path, samples, cues)
                     print(f"  saved {path.relative_to(ROOT)}")
                     break
                 if ans == "n":
@@ -172,15 +188,19 @@ def run_session(link: BoardLink, args) -> int:
     return 0
 
 
-def _record_strokes(link: BoardLink, swings: int, interval: float) -> list:
+def _record_strokes(link: BoardLink, swings: int, interval: float, cues: set[int]) -> list:
+    """Beep once per swing; add the board sample index at each beep to `cues`."""
     link.drain_samples()
     out: list = []
-    t0 = time.monotonic() + 0.5
+    t0 = time.monotonic() + 1.0
     for k in range(swings):
         cue = t0 + k * interval
         while time.monotonic() < cue:
             out.extend(link.drain_samples())
-            time.sleep(0.01)
+            time.sleep(0.005)
+        out.extend(link.drain_samples())
+        # Newest sample on the PC lags the board by one packet plus Wi-Fi (~50 ms).
+        cues.add(out[-1][0] + 10 if out else 0)
         beep(1000, 80)
         say(f"  SWING {k + 1}/{swings}")
     end = time.monotonic() + interval
@@ -215,7 +235,8 @@ def main() -> int:
     ap.add_argument("--only", choices=P.CLASSES, help="record just one class")
     ap.add_argument("--sets", type=int, default=5)
     ap.add_argument("--swings", type=int, default=20)
-    ap.add_argument("--interval", type=float, default=2.0, help="seconds between swing cues")
+    ap.add_argument("--interval", type=float, default=3.0,
+                    help="seconds between swing beeps; keep the stroke's recovery clear of the next beep")
     ap.add_argument("--none-seconds", type=int, default=180)
     ap.add_argument("--overwrite", action="store_true")
     args = ap.parse_args()

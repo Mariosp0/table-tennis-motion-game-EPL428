@@ -3,9 +3,14 @@
     python -m training.make_windows               # all people -> data/windows.npz
     python -m training.make_windows --check S1    # quality check after a session
 
-Stroke files: one window per detected swing, using the board's own detector.
+Stroke files: windows are found with the board's own detector, then matched to
+the beeps saved in the `cue` column. The first detection after each beep is
+the stroke; every other detection (the recovery back to ready, stray moves) is
+class 0 "none", so the model learns to ignore recoveries.
 Non-stroke file: every detector trip, topped up with evenly spaced windows so
 each session contributes --none-per-session windows of class 0.
+
+Each window also gets a `source`: stroke, recovery, nonstroke or filler.
 """
 from __future__ import annotations
 
@@ -25,12 +30,16 @@ OUT = ROOT / "data" / "windows.npz"
 CHECK_DIR = ROOT / "data" / "checks"
 
 
-def load_csv(path: Path) -> np.ndarray:
+def load_csv(path: Path) -> tuple[np.ndarray, list[int] | None]:
+    """Returns (raw (T, 6) in g and dps, cue row positions or None if no cue column)."""
     import warnings
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)  # empty file
         data = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
-    return data[:, 1:7] if data.size else np.zeros((0, 6))
+    if not data.size:
+        return np.zeros((0, 6)), None
+    cues = np.flatnonzero(data[:, 7] > 0).tolist() if data.shape[1] > 7 else None
+    return data[:, 1:7], cues
 
 
 def class_of(path: Path) -> int:
@@ -39,28 +48,45 @@ def class_of(path: Path) -> int:
 
 
 def windows_for_session(pdir: Path, none_per_session: int) -> dict:
-    X, y, power, files, onsets_out = [], [], [], [], []
-    clip = {}
+    X, y, power, files, onsets_out, sources = [], [], [], [], [], []
+    clip, missed = {}, {}
     none_files = sorted(pdir.glob("none_s*.csv"))
+
+    def add(raw, o, cls, src, name):
+        X.append(W.cut_window(raw, o))
+        y.append(cls)
+        power.append(W.window_power(raw, o))
+        files.append(name)
+        onsets_out.append(o)
+        sources.append(src)
+
     for path in sorted(pdir.glob("*_s*.csv")):
         try:
             cls = class_of(path)
         except ValueError:
             print(f"  ignoring {path.name}: unknown class")
             continue
-        raw = load_csv(path)
+        raw, cues = load_csv(path)
         onsets = W.detect_onsets(raw)
         clip[path.name] = W.clipped(raw)
         if cls == 0:
             want = max(0, none_per_session // max(1, len(none_files)) - len(onsets))
-            onsets = sorted(onsets + W.filler_onsets(len(raw), onsets, want))
-        for o in onsets:
-            X.append(W.cut_window(raw, o))
-            y.append(cls)
-            power.append(W.window_power(raw, o))
-            files.append(path.name)
-            onsets_out.append(o)
-    return {"X": X, "y": y, "power": power, "file": files, "onset": onsets_out, "clip": clip}
+            filler = W.filler_onsets(len(raw), onsets, want)
+            for o in onsets:
+                add(raw, o, 0, "nonstroke", path.name)
+            for o in filler:
+                add(raw, o, 0, "filler", path.name)
+        elif cues is not None:
+            strokes, others, missed[path.name] = W.match_cues(onsets, cues)
+            for o in strokes:
+                add(raw, o, cls, "stroke", path.name)
+            for o in others:
+                add(raw, o, 0, "recovery", path.name)
+        else:  # old file without beeps: every detection is the stroke
+            for o in onsets:
+                add(raw, o, cls, "stroke", path.name)
+    return {"X": X, "y": y, "power": power, "file": files, "onset": onsets_out,
+            "source": sources, "clip": clip, "missed": missed}
 
 
 def session_meta(pdir: Path) -> dict:
@@ -75,6 +101,7 @@ def check(session: str, none_per_session: int, low: int, high: int) -> int:
         return 1
     res = windows_for_session(pdir, none_per_session)
     y = np.array(res["y"], dtype=int)
+    src = np.array(res["source"])
     ok = True
     print(f"{session}: {len(y)} windows")
     for ci, name in enumerate(P.CLASSES):
@@ -83,7 +110,14 @@ def check(session: str, none_per_session: int, low: int, high: int) -> int:
         if ci > 0 and not (low <= n <= high):
             flag = f"  <-- outside {low}-{high}, re-record"
             ok = False
-        print(f"  {name:18s} {n:4d}{flag}")
+        extra = ""
+        if ci == 0 and n:
+            extra = "  (" + ", ".join(f"{s} {int((src[y == 0] == s).sum())}"
+                                      for s in ("recovery", "nonstroke", "filler")) + ")"
+        print(f"  {name:18s} {n:4d}{flag}{extra}")
+    for f, m in res["missed"].items():
+        if m:
+            print(f"  {f}: {m} beeps without a stroke")
     for f, (a, g) in res["clip"].items():
         if a or g:
             print(f"  clipping in {f}: acc {a} samples, gyro {g} samples")
@@ -124,7 +158,7 @@ def _plot_examples(session: str, X: np.ndarray, y: np.ndarray, per_class: int = 
 
 
 def build_all(none_per_session: int) -> int:
-    X, y, session, hand, power, files, onsets = [], [], [], [], [], [], []
+    X, y, session, hand, power, files, onsets, sources = [], [], [], [], [], [], [], []
     pdirs = sorted((p for p in RAW_DIR.glob("S*") if p.is_dir() and p.name[1:].isdigit()),
                    key=lambda p: int(p.name[1:]))
     if not pdirs:
@@ -136,13 +170,15 @@ def build_all(none_per_session: int) -> int:
         h = session_meta(pdir).get("hand", "R").upper()
         n = len(res["y"])
         X += res["X"]; y += res["y"]; power += res["power"]; files += res["file"]; onsets += res["onset"]
+        sources += res["source"]
         session += [pid] * n
         hand += [h] * n
         print(f"{pdir.name} ({h}): {n} windows, per class {np.bincount(res['y'], minlength=6).tolist()}")
     np.savez_compressed(OUT, X=np.array(X, dtype=np.float32), y=np.array(y, dtype=np.int64),
                         session=np.array(session, dtype=np.int64), hand=np.array(hand),
                         power=np.array(power, dtype=np.float32), files=np.array(files),
-                        onset=np.array(onsets, dtype=np.int64), classes=np.array(P.CLASSES))
+                        onset=np.array(onsets, dtype=np.int64), source=np.array(sources),
+                        classes=np.array(P.CLASSES))
     print(f"saved {len(y)} windows to {OUT.relative_to(ROOT)}, shape {np.array(X).shape}")
     return 0
 
