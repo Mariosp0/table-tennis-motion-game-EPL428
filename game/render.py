@@ -477,6 +477,8 @@ class Renderer:
         rect = pygame.Rect(18, self.h - 132, 300, 114)
         self._card(rect)
         self._text(s, self.f_small, "LAST STROKE", DIM, (rect.left + 16, rect.top + 12))
+        if m.last_effort:
+            self._text(s, self.f_small, m.last_effort, AMBER, (rect.right - 16, rect.top + 12), "topright")
         if m.last_stroke:
             name, conf, power = m.last_stroke
             self._text(s, self.f_mid, name, WHITE, (rect.left + 16, rect.top + 30))

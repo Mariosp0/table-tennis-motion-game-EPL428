@@ -58,8 +58,9 @@ class Shot:
 def hit(contact: ph.Ball, hitter: str, cls: int, power: float, timing_err: float | None,
         body_side: str, incoming_spin: float, bounce_apex: float, rng: random.Random,
         speed_mult: float = 1.0, extra_error: float = 0.0, force_error: str | None = None,
-        aim_x: float | None = None, serve: bool = False) -> Shot | None:
-    """Return the shot for a swing, or None for a miss (timing over 250 ms)."""
+        aim_x: float | None = None, serve: bool = False, aim: float | None = None) -> Shot | None:
+    """Return the shot for a swing, or None for a miss (timing over 250 ms).
+    aim: -1..1 from the swing itself (+1 = cross-court, -1 = down the line); timing adds a little."""
     g = grade(timing_err)
     if g == "miss":
         return None
@@ -91,6 +92,8 @@ def hit(contact: ph.Ball, hitter: str, cls: int, power: float, timing_err: float
 
     # Direction follows timing: early -> cross-court, late -> down the line.
     s = 0.0 if timing_err is None else max(-1.0, min(1.0, timing_err / CLEAN_S))
+    if aim is not None:
+        s = max(-1.0, min(1.0, -0.85 * aim + 0.15 * s))
     side_sign = 1.0 if contact.x >= 0 else -1.0
     line_x, cross_x = side_sign * 0.50, -side_sign * 0.50
     t = (s + 1) / 2

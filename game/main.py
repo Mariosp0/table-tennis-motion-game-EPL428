@@ -56,7 +56,7 @@ class App:
         if self.input is not None:
             self.input.close()
         if self.input_name == "Board":
-            self.input = BoardInput(self.args.board)
+            self.input = BoardInput(self.args.board, self.args.invert_point)
         elif self.input_name == "Demo":
             self.input = AutoInput(self.rng)
         else:
@@ -158,7 +158,8 @@ class App:
         keys = pygame.key.get_pressed()
         right = keys[pygame.K_d] or keys[pygame.K_RIGHT]
         left = keys[pygame.K_a] or keys[pygame.K_LEFT]
-        m.set_move(float(right) - float(left))
+        target = self.input.point_x(dt) if isinstance(self.input, BoardInput) else None
+        m.set_move(float(right) - float(left), target)
         m.update(now, dt, swings)
         for kind, *_ in m.events:
             self.sounds.play({"bounce": "bounce", "hit": "hit", "point": "point", "over": "over"}.get(kind, ""))
@@ -191,6 +192,8 @@ def main() -> int:
     ap.add_argument("--move", choices=["keys", "assist"], default="keys",
                     help="keys: move with A/D or arrows; assist: your player moves to the ball")
     ap.add_argument("--mute", action="store_true")
+    ap.add_argument("--invert-point", action="store_true",
+                    help="flip left/right if pointing the paddle moves you the wrong way")
     ap.add_argument("--seed", type=int)
     ap.add_argument("--frames", type=int, help="headless test: run N frames with a virtual clock, then exit")
     ap.add_argument("--screenshot", help="with --frames: save the last frame to this PNG")

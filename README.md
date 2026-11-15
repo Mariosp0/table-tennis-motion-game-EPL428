@@ -77,6 +77,20 @@ python -m game.main --input board        # play with the board (switches it to P
 python -m game.main --input demo         # watch the auto player
 ```
 
+**With the board, the motion is real.** The board streams its raw samples
+during play and the PC (`game/motion.py`) tracks the paddle:
+- *Point the paddle* towards the ball (turn it left or right from your ready
+  pose) and your player runs there. A motion sensor cannot tell where your hand
+  is in space, but it can tell which way the paddle points. Hold the paddle
+  still for a moment before serving to set the ready pose. If left and right
+  are swapped, start the game with `--invert-point`.
+- *Power* comes from how hard you swing (peak acceleration and rotation): a
+  full arm swing reaches about 4-6 g, a wrist flick stays under 1.6 g and goes
+  into the net as "too soft".
+- *Direction* comes from how much the paddle turns during the swing compared
+  with your usual swing: more across the body goes cross-court, straighter goes
+  down the line.
+
 An amber target shows where the bot's ball will bounce on your side, and a
 ghost paddle with a height line shows where you will meet it. Move with A/D or
 the arrow keys (with the board, use your free hand): your reach is about 0.6 m,
@@ -101,6 +115,7 @@ _Steps 2 to 5 are filled in as they are built._
 | `game/bots.py` | Easy / medium / hard scripted opponents |
 | `game/match.py` | Movement and reach, serves, rally rules, scoring to 11 (win by 2, serve every 2 points) |
 | `game/link.py` | Keyboard, board and demo inputs; swing onset on the PC clock |
+| `game/motion.py` | Paddle orientation (complementary filter), pointing, swing power and direction from the raw stream |
 | `game/render.py`, `sounds.py` | 3D arena and top-down views, landing and hitting guides, swing animation, HUD, sounds |
 | `game/rally_log.py` | Logs every return to `data/rallies/` for the learned bot |
 

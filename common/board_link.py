@@ -36,6 +36,7 @@ class BoardLink:
         self.raw_packets = 0
         self.lost_samples = 0
         self._next_index: int | None = None
+        self.clock_offset: float | None = None   # PC time minus board time (s), smallest seen = least delay
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._threads = [threading.Thread(target=self._rx, daemon=True),
@@ -95,6 +96,10 @@ class BoardLink:
             self.raw_packets = 0
             self._next_index = None
 
+    def board_to_pc(self, t_ms: float) -> float:
+        """Board millis() -> PC monotonic time (assumes the fastest packet had ~no delay)."""
+        return t_ms / 1000.0 + (self.clock_offset or 0.0)
+
     def drain_samples(self) -> list:
         with self._lock:
             out = list(self.samples)
@@ -120,6 +125,12 @@ class BoardLink:
             if self.addr is None:
                 self.addr = (sender[0], self.port)
             if isinstance(pkt, P.RawPacket):
+                if pkt.samples:
+                    off = now - pkt.samples[-1][0] / 1000.0
+                    if self.clock_offset is None or off < self.clock_offset:
+                        self.clock_offset = off
+                    else:
+                        self.clock_offset += 0.00002        # let it follow slow clock drift
                 with self._lock:
                     if self._next_index is not None and pkt.first_index > self._next_index:
                         self.lost_samples += pkt.first_index - self._next_index

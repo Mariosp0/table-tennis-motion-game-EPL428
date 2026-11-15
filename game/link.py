@@ -25,6 +25,9 @@ class SwingEvent:
     confidence: float
     power: float
     source: str
+    turn_deg: float | None = None     # paddle turn during the swing (board raw stream only)
+    soft: bool = False                # too soft to get the ball over
+    effort: str = ""                  # e.g. "4.1 g, 810 dps" for the HUD
 
 
 # ---- Keyboard ---------------------------------------------------------------
@@ -74,14 +77,21 @@ class KeyboardInput:
 
 # ---- Board ------------------------------------------------------------------
 class BoardInput:
-    """Swing messages from the board in Play mode. Class 255 (no model on the
-    board yet) becomes AUTO_CLASS so the game can be played with timing and
-    power before the classifier exists."""
+    """The board in Play mode. The board streams raw samples as well as swing
+    messages: the PC tracks where the paddle points and how hard and which way
+    each swing goes (game/motion.py); the board's message adds the stroke class
+    from its model. Class 255 (no model yet) becomes AUTO_CLASS."""
     name = "Board"
+    MATCH_S = 0.08       # board swing message and PC-detected swing are the same swing
 
-    def __init__(self, board_ip: str = "auto") -> None:
+    def __init__(self, board_ip: str = "auto", invert_point: bool = False) -> None:
+        from .motion import MotionTracker
         self.link = BoardLink(board_ip, mode=P.MODE_PLAY).start()
+        self.motion = MotionTracker(invert_point)
         self._last_score: tuple | None = None
+        self._pc_swings: list = []        # (features, time detected)
+        self._board_swings: list = []     # (onset, packet, time received)
+        self.raw_seen = False
 
     def handle(self, event, now: float) -> None:
         pass
@@ -89,17 +99,50 @@ class BoardInput:
     def held_power(self, now: float) -> float:
         return 0.0
 
+    def point_x(self, dt: float) -> float | None:
+        return self.motion.point_x(dt) if self.raw_seen else None
+
     def poll(self, now: float) -> list[SwingEvent]:
-        out = []
+        samples = self.link.drain_samples()
+        if samples:
+            self.raw_seen = True
+            for f in self.motion.feed(samples, self.link.board_to_pc):
+                self._pc_swings.append((f, now))
         while self.link.swings:
             onset, pkt = self.link.swings.popleft()
-            cls = AUTO_CLASS if pkt.cls == P.NO_MODEL else pkt.cls
-            conf = 1.0 if pkt.cls == P.NO_MODEL else pkt.confidence
-            out.append(SwingEvent(onset, cls, conf, pkt.power, "board"))
+            self._board_swings.append((onset, pkt, now))
+        out = []
+        # Pair PC-detected swings (power, direction) with board messages (class).
+        for f, t_det in list(self._pc_swings):
+            match = next((b for b in self._board_swings if abs(b[0] - f.pc_onset) < self.MATCH_S), None)
+            if match is None and now - t_det < 0.15:
+                continue                      # give the board's message a moment to arrive
+            cls, conf = AUTO_CLASS, 1.0
+            if match is not None:
+                self._board_swings.remove(match)
+                pkt = match[1]
+                if pkt.cls != P.NO_MODEL:
+                    cls, conf = pkt.cls, pkt.confidence
+            self._pc_swings.remove((f, t_det))
+            out.append(SwingEvent(f.pc_onset, cls, conf, f.power, "board", f.turn_deg, f.soft,
+                                  f"{f.peak_lin_g:.1f} g, {f.peak_dps:.0f} dps"))
+        # Without the raw stream (old firmware), fall back to the board's own messages.
+        for onset, pkt, t_rx in list(self._board_swings):
+            if not self.raw_seen or now - t_rx > 0.5:
+                self._board_swings.remove((onset, pkt, t_rx))
+                if not self.raw_seen:
+                    cls = AUTO_CLASS if pkt.cls == P.NO_MODEL else pkt.cls
+                    conf = 1.0 if pkt.cls == P.NO_MODEL else pkt.confidence
+                    out.append(SwingEvent(onset, cls, conf, pkt.power, "board"))
         return out
+
+    def ready(self) -> bool:
+        return self.motion.ready
 
     def status(self) -> str:
         if self.link.connected():
+            if self.raw_seen and not self.motion.ready:
+                return "Board: hold the paddle still..."
             st = self.link.status
             batt = f", batt {st.battery}%" if st and st.battery >= 0 else ""
             return f"Board {self.link.board_address()}{batt}"

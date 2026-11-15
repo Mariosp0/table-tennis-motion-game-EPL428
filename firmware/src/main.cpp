@@ -214,20 +214,22 @@ void loop() {
     SwingWindow win;
     while (sampler.next(ts)) {
         const bool swing = detector.push(ts.s, ts.index, win);
+        // Raw samples go out in every mode: in Play the PC uses them to track where
+        // the paddle points and how hard and which way each swing goes.
+        if (rawPkt.count == 0) rawPkt.firstIndex = ts.index;
+        RawSample &r = rawPkt.samples[rawPkt.count++];
+        r.tMs = ts.s.timeMs;
+        r.ax = toFixed(ts.s.ax, ACC_LSB_PER_G);
+        r.ay = toFixed(ts.s.ay, ACC_LSB_PER_G);
+        r.az = toFixed(ts.s.az, ACC_LSB_PER_G);
+        r.gx = toFixed(ts.s.gx, GYRO_LSB_PER_DPS);
+        r.gy = toFixed(ts.s.gy, GYRO_LSB_PER_DPS);
+        r.gz = toFixed(ts.s.gz, GYRO_LSB_PER_DPS);
+        if (rawPkt.count == RAW_PER_PACKET) {
+            if (radio.send(&rawPkt, 8 + sizeof(RawSample) * rawPkt.count, millis())) ++rawPackets;
+            rawPkt.count = 0;
+        }
         if (mode == MODE_RECORD) {
-            if (rawPkt.count == 0) rawPkt.firstIndex = ts.index;
-            RawSample &r = rawPkt.samples[rawPkt.count++];
-            r.tMs = ts.s.timeMs;
-            r.ax = toFixed(ts.s.ax, ACC_LSB_PER_G);
-            r.ay = toFixed(ts.s.ay, ACC_LSB_PER_G);
-            r.az = toFixed(ts.s.az, ACC_LSB_PER_G);
-            r.gx = toFixed(ts.s.gx, GYRO_LSB_PER_DPS);
-            r.gy = toFixed(ts.s.gy, GYRO_LSB_PER_DPS);
-            r.gz = toFixed(ts.s.gz, GYRO_LSB_PER_DPS);
-            if (rawPkt.count == RAW_PER_PACKET) {
-                if (radio.send(&rawPkt, 8 + sizeof(RawSample) * rawPkt.count, millis())) ++rawPackets;
-                rawPkt.count = 0;
-            }
             if (swing) { ++recSwings; screenDirty = true; }
         } else if (swing) {
             lastPred = classifier.predict(win);

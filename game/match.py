@@ -87,6 +87,8 @@ class Match:
         self.body = {"player": 0.0, "bot": 0.0}      # sideways position of each body
         self.body_v = {"player": 0.0, "bot": 0.0}
         self.move_axis = 0.0
+        self.move_target: float | None = None      # from pointing the paddle
+        self.turn_hist = {"fh": deque(maxlen=12), "bh": deque(maxlen=12)}
         self.ball = self._serve_ball()
         self.hitter = "player"
         self.receiver = "bot"
@@ -105,6 +107,7 @@ class Match:
         self.feedback: Feedback | None = None
         self.banner: Feedback | None = None
         self.last_stroke: tuple[str, float, float] | None = None   # name, confidence, power
+        self.last_effort = ""                                          # "4.1 g, 810 dps" from the board
         self.paddle = {"player": [0.3 * self.hand_sign, 0.15], "bot": [-0.3, 0.15]}
         self.rally = 0
         self.side_stats = {"fh": [0, 0], "bh": [0, 0]}   # [returned, attempts]
@@ -118,8 +121,21 @@ class Match:
             return ph.Ball(self.body["player"] + 0.3 * self.hand_sign, -0.12, 0.24)
         return ph.Ball(self.body["bot"] - 0.3, ph.TABLE_L + 0.12, 0.24)
 
-    def set_move(self, axis: float) -> None:
+    def set_move(self, axis: float, target: float | None = None) -> None:
+        """axis: keys (-1..1). target: sideways position the paddle points at; keys win when pressed."""
         self.move_axis = max(-1.0, min(1.0, axis))
+        self.move_target = target if axis == 0 else None
+
+    def _swing_aim(self, side: str, turn: float | None) -> float | None:
+        """-1..1 from the paddle's turn during the swing compared with your usual swing on that side.
+        +1 = more across the body (cross-court)."""
+        if turn is None:
+            return None
+        hist = self.turn_hist[side]
+        usual = sum(hist) / len(hist) if len(hist) >= 3 else turn
+        hist.append(turn)
+        across = 1.0 if usual >= 0 else -1.0
+        return max(-1.0, min(1.0, across * (turn - usual) / 25.0))
 
     def player_side(self, x: float) -> str:
         return "fh" if (x - self.body["player"]) * self.hand_sign >= 0 else "bh"
@@ -355,8 +371,10 @@ class Match:
         side = self.player_side(contact.x)
         cls = s.cls if s.cls != AUTO_CLASS else (1 if side == "fh" else 2)
         stretched = abs(p.reach) > STRETCH_M
+        aim = self._swing_aim(side, s.turn_deg)
         shot = shots.hit(contact, "player", cls, s.power, err, side, contact.spin, self.apex, self.rng,
-                         extra_error=STRETCH_ERROR if stretched else 0.0)
+                         extra_error=STRETCH_ERROR if stretched else 0.0,
+                         force_error="net" if s.soft else None, aim=aim)
         self.pending = None
         self.swings = [x for x in self.swings if x.onset > s.onset + 0.25]
         self.side_stats[side][1] += 1
@@ -367,9 +385,14 @@ class Match:
         self.stats.hits += 1
         self.stats.timing_abs_ms.append(abs(err) * 1000)
         ms = f"{'early' if err < 0 else 'late'} {abs(err) * 1000:.0f} ms"
-        direction = "cross-court" if err < -0.04 else "down the line" if err > 0.04 else "middle"
+        if aim is not None:
+            direction = "cross-court" if aim > 0.3 else "down the line" if aim < -0.3 else "middle"
+        else:
+            direction = "cross-court" if err < -0.04 else "down the line" if err > 0.04 else "middle"
         sub = f"{ms}  ·  {direction}" + ("  ·  stretched" if stretched else "")
-        if shot.grade == "clean":
+        if s.soft:
+            self._set_feedback("TOO SOFT", f"{s.effort}: swing with your arm, not just the wrist", (245, 190, 80), now)
+        elif shot.grade == "clean":
             self.stats.clean += 1
             label = "PERFECT" if abs(err) <= 0.04 else "GOOD"
             self._set_feedback(label, sub, (110, 230, 140), now)
@@ -378,6 +401,7 @@ class Match:
             self._set_feedback("WEAK", sub, (245, 190, 80), now)
         name = shots.STROKES[cls].name if s.cls != AUTO_CLASS else f"Auto {shots.STROKES[cls].short}"
         self.last_stroke = (name, s.confidence, s.power)
+        self.last_effort = s.effort
         self.swing_anim["player"] = (cls, now)
         self.ball = contact.copy()
         self._log(contact, cls, s, shot.grade + (f"/{shot.error}" if shot.error else ""), err)
@@ -419,6 +443,8 @@ class Match:
             else:
                 goal = 0.0
             want = max(-1.0, min(1.0, (goal - self.body["player"]) * 4)) * PLAYER_SPEED
+        elif self.move_target is not None:
+            want = max(-1.0, min(1.0, (self.move_target - self.body["player"]) * 5)) * PLAYER_SPEED
         else:
             want = self.move_axis * PLAYER_SPEED
         if frozen:
