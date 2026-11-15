@@ -20,3 +20,6 @@ training/checkpoints/
 .DS_Store
 Thumbs.db
 ~$*.docx
+
+# Session quality-check plots (regenerate with make_windows --check)
+data/checks/

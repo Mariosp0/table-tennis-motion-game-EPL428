@@ -26,6 +26,8 @@ None, forehand drive, backhand drive, forehand topspin, backhand slice, smash.
 | Path | Content |
 |---|---|
 | `firmware/` | PlatformIO project, built on the Lab 3 support library |
+| `common/` | Python code shared by training and game: protocol, windowing, board link |
+| `tools/` | `fake_board.py`, a board stand-in for testing without hardware |
 | `data/` | Raw CSV recordings (`data/raw/P01/...`) and `windows.npz` |
 | `training/` | `make_windows.py`, `train.py`, `evaluate.py`, `export_tflite.py` |
 | `game/` | pygame game and bots |
@@ -35,7 +37,44 @@ None, forehand drive, backhand drive, forehand topspin, backhand slice, smash.
 
 ## Reproduce
 
-_To be filled in as each step is built._
+Run every Python command from the repository root.
+
+```
+pip install -r requirements.txt
+cd firmware && pio run -t upload && cd ..             # flash the board
+```
+
+**Step 1: record data.** Power the board from its battery, join its Wi-Fi
+network `TTPaddle-XXXX` (password `pingpong428`), then:
+
+```
+python -m training.record --check 60                  # link check: <1% lost, 200 Hz, no clipping
+python -m training.record --person P01 --hand R       # guided session, about 25 minutes
+python -m training.make_windows --check P01           # 95-105 swings per class + plot
+python -m training.make_windows                       # all people -> data/windows.npz
+```
+
+No board at hand? `python -m tools.fake_board` stands in for it on localhost;
+add `--board 127.0.0.1` to the commands above.
+
+_Steps 2 to 5 are filled in as they are built._
+
+## Firmware
+
+The BOOT button cycles **Record → Play → Test**. Sampling runs at 200 Hz in its
+own FreeRTOS task, so OLED refreshes and Wi-Fi never delay a sample. The swing
+detector (`firmware/src/swing_detector.h`) and the training windows
+(`common/windowing.py`) use identical rules: rotation above 250 dps for 3
+samples, 0.2 s before and 0.3 s after onset, 300 ms dead time.
+
+| UDP message | Direction | Content |
+|---|---|---|
+| `R` raw | board → PC | 10 samples (t_ms + 6 axes, fixed point), Record mode |
+| `S` swing | board → PC | seq, age_ms since onset, class, confidence, power, 6 probabilities (16 bytes) |
+| `B` status | board → PC | mode, battery, sample/failure/drop counters, once per second |
+| `H` / `L` / `C` / `T` | PC → board | hello + mode, recording label, score, live-test prompt |
+
+Layouts: `firmware/src/protocol.h` and `common/protocol.py`.
 
 ## Hardware
 

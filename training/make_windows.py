@@ -1,0 +1,162 @@
+"""Cut labelled 50 x 6 windows from the raw recordings.
+
+    python -m training.make_windows               # all people -> data/windows.npz
+    python -m training.make_windows --check P01   # quality check after a session
+
+Stroke files: one window per detected swing, using the board's own detector.
+Non-stroke file: every detector trip, topped up with evenly spaced windows so
+each person contributes --none-per-person windows of class 0.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from common import protocol as P
+from common import windowing as W
+
+ROOT = Path(__file__).resolve().parents[1]
+RAW_DIR = ROOT / "data" / "raw"
+OUT = ROOT / "data" / "windows.npz"
+CHECK_DIR = ROOT / "data" / "checks"
+
+
+def load_csv(path: Path) -> np.ndarray:
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # empty file
+        data = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
+    return data[:, 1:7] if data.size else np.zeros((0, 6))
+
+
+def class_of(path: Path) -> int:
+    name = path.stem.rsplit("_s", 1)[0]
+    return P.CLASSES.index(name)
+
+
+def windows_for_person(pdir: Path, none_per_person: int) -> dict:
+    X, y, power, files, onsets_out = [], [], [], [], []
+    clip = {}
+    none_files = sorted(pdir.glob("none_s*.csv"))
+    for path in sorted(pdir.glob("*_s*.csv")):
+        try:
+            cls = class_of(path)
+        except ValueError:
+            print(f"  ignoring {path.name}: unknown class")
+            continue
+        raw = load_csv(path)
+        onsets = W.detect_onsets(raw)
+        clip[path.name] = W.clipped(raw)
+        if cls == 0:
+            want = max(0, none_per_person // max(1, len(none_files)) - len(onsets))
+            onsets = sorted(onsets + W.filler_onsets(len(raw), onsets, want))
+        for o in onsets:
+            X.append(W.cut_window(raw, o))
+            y.append(cls)
+            power.append(W.window_power(raw, o))
+            files.append(path.name)
+            onsets_out.append(o)
+    return {"X": X, "y": y, "power": power, "file": files, "onset": onsets_out, "clip": clip}
+
+
+def person_meta(pdir: Path) -> dict:
+    m = pdir / "meta.json"
+    return json.loads(m.read_text()) if m.exists() else {"hand": "R"}
+
+
+def check(person: str, none_per_person: int, low: int, high: int) -> int:
+    pdir = RAW_DIR / person
+    if not pdir.exists():
+        print(f"no recordings in {pdir}")
+        return 1
+    res = windows_for_person(pdir, none_per_person)
+    y = np.array(res["y"], dtype=int)
+    ok = True
+    print(f"{person}: {len(y)} windows")
+    for ci, name in enumerate(P.CLASSES):
+        n = int((y == ci).sum())
+        flag = ""
+        if ci > 0 and not (low <= n <= high):
+            flag = f"  <-- outside {low}-{high}, re-record"
+            ok = False
+        print(f"  {name:18s} {n:4d}{flag}")
+    for f, (a, g) in res["clip"].items():
+        if a or g:
+            print(f"  clipping in {f}: acc {a} samples, gyro {g} samples")
+    if len(y):
+        _plot_examples(person, np.array(res["X"]), y)
+    return 0 if ok else 1
+
+
+def _plot_examples(person: str, X: np.ndarray, y: np.ndarray, per_class: int = 10) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    CHECK_DIR.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(0)
+    fig, axes = plt.subplots(len(P.CLASSES), 2, figsize=(11, 2.2 * len(P.CLASSES)), sharex=True)
+    t = np.arange(W.WINDOW_LEN) * 10 - W.PRE_SAMPLES * 5  # ms relative to onset
+    for ci, name in enumerate(P.CLASSES):
+        idx = np.flatnonzero(y == ci)
+        pick = rng.choice(idx, size=min(per_class, len(idx)), replace=False) if len(idx) else []
+        for k in pick:
+            axes[ci, 0].plot(t, X[k, :, 0:3] * W.ACC_SCALE, lw=0.6, alpha=0.6)
+            axes[ci, 1].plot(t, X[k, :, 3:6] * W.GYRO_SCALE, lw=0.6, alpha=0.6)
+        axes[ci, 0].set_ylabel(f"{name}\n(g)", fontsize=8)
+        axes[ci, 1].set_ylabel("dps", fontsize=8)
+        for a, lim in ((axes[ci, 0], W.ACC_CLIP_G), (axes[ci, 1], W.GYRO_CLIP_DPS)):
+            a.axhline(lim, color="r", lw=0.5, ls="--")
+            a.axhline(-lim, color="r", lw=0.5, ls="--")
+            a.axvline(0, color="k", lw=0.5)
+    axes[0, 0].set_title("Acceleration ax ay az")
+    axes[0, 1].set_title("Rotation gx gy gz")
+    axes[-1, 0].set_xlabel("ms from onset")
+    axes[-1, 1].set_xlabel("ms from onset")
+    fig.tight_layout()
+    out = CHECK_DIR / f"{person}.png"
+    fig.savefig(out, dpi=110)
+    print(f"  plot of {per_class} random windows per class: {out.relative_to(ROOT)} (red = clipping level)")
+
+
+def build_all(none_per_person: int) -> int:
+    X, y, person, hand, power, files, onsets = [], [], [], [], [], [], []
+    pdirs = sorted(p for p in RAW_DIR.glob("P*") if p.is_dir())
+    if not pdirs:
+        print(f"no recordings under {RAW_DIR}")
+        return 1
+    for pdir in pdirs:
+        res = windows_for_person(pdir, none_per_person)
+        pid = int(pdir.name[1:])
+        h = person_meta(pdir).get("hand", "R").upper()
+        n = len(res["y"])
+        X += res["X"]; y += res["y"]; power += res["power"]; files += res["file"]; onsets += res["onset"]
+        person += [pid] * n
+        hand += [h] * n
+        print(f"{pdir.name} ({h}): {n} windows, per class {np.bincount(res['y'], minlength=6).tolist()}")
+    np.savez_compressed(OUT, X=np.array(X, dtype=np.float32), y=np.array(y, dtype=np.int64),
+                        person=np.array(person, dtype=np.int64), hand=np.array(hand),
+                        power=np.array(power, dtype=np.float32), files=np.array(files),
+                        onset=np.array(onsets, dtype=np.int64), classes=np.array(P.CLASSES))
+    print(f"saved {len(y)} windows to {OUT.relative_to(ROOT)}, shape {np.array(X).shape}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--check", metavar="PERSON", help="quality check for one person, e.g. P01")
+    ap.add_argument("--none-per-person", type=int, default=100)
+    ap.add_argument("--low", type=int, default=95)
+    ap.add_argument("--high", type=int, default=105)
+    args = ap.parse_args()
+    if args.check:
+        return check(args.check.upper(), args.none_per_person, args.low, args.high)
+    return build_all(args.none_per_person)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

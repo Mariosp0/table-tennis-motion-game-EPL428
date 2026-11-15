@@ -24,4 +24,5 @@ void drawError(const char *title, const char *detail);
 bool startPedometer();
 void serviceSerialReset();
 void printSample(const Sample &sample);
+int batteryPercent();
 }

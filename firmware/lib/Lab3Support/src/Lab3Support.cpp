@@ -70,8 +70,8 @@ bool initIMU() {
 }
 
 bool readSample(Sample &out) {
-    // SPI success alone cannot prove a responding device; ID is an extra sanity check.
-    if (qmi.whoAmI()!=0x05 || !qmi.getDataReady()) return false;
+    // Project: the whoAmI() check was removed; it cost one extra bus transaction per sample.
+    if (!qmi.getDataReady()) return false;
     Sample next;
     const bool accOK=qmi.getAccelerometer(next.ax,next.ay,next.az);
     const bool gyroOK=(qmi.getGyroscope(next.gx,next.gy,next.gz)!=0);
@@ -109,6 +109,10 @@ void textLine(uint8_t line,const char *text) {
 void sendDisplay() { if (oledReady) oled.sendBuffer(); }
 void drawError(const char *title,const char *detail) {
     clearDisplay();textLine(0,title);textLine(2,detail);sendDisplay();
+}
+int batteryPercent() {
+    // AXP2101 fuel gauge; -1 when no cell is connected.
+    return pmu.isBatteryConnect() ? pmu.getBatteryPercent() : -1;
 }
 void printSample(const Sample &s) {
     Serial.printf("t=%lu ax_g=%.3f ay_g=%.3f az_g=%.3f gx_dps=%.2f gy_dps=%.2f gz_dps=%.2f\n",
