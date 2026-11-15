@@ -1,0 +1,387 @@
+"""Match state: serves, rallies, rules, scoring. No drawing here.
+
+Timing model: the board's swing message arrives about 0.3 s after the swing
+started. When the ball reaches the player's hitting point it is held there
+(at most MAX_WAIT_S) until a swing whose *onset* fits the timing window has
+arrived. The swing is judged against the ideal onset, LEAD_S before contact,
+so message delay never makes a hit late.
+"""
+from __future__ import annotations
+
+import math
+import random
+from collections import deque
+from dataclasses import dataclass, field
+
+from common import protocol as P
+from . import physics as ph
+from . import shots
+from .bots import LEVELS, ScriptedBot
+from .link import AUTO_CLASS, SwingEvent
+from .rally_log import RallyLog
+
+LEAD_S = 0.12            # swing onset comes this long before ball contact
+MAX_WAIT_S = 0.60        # longest hold at the paddle while a swing message arrives
+MIN_CONFIDENCE = 0.60
+WIN_POINTS = 11
+POINT_PAUSE_S = 1.4
+BOT_SERVE_DELAY_S = 1.2
+
+
+@dataclass
+class Pending:
+    """Ball held at the player's paddle, waiting for a swing."""
+    contact_time: float
+    ideal_onset: float
+    ball: ph.Ball
+
+
+@dataclass
+class Feedback:
+    text: str
+    sub: str
+    color: tuple[int, int, int]
+    time: float
+
+
+@dataclass
+class Stats:
+    hits: int = 0
+    clean: int = 0
+    weak: int = 0
+    misses: int = 0
+    timing_abs_ms: list = field(default_factory=list)
+    longest_rally: int = 0
+
+
+class Match:
+    def __init__(self, level: str = "easy", rng: random.Random | None = None, hand: str = "R",
+                 time_scale: float = 1.0, log: RallyLog | None = None) -> None:
+        self.rng = rng or random.Random()
+        self.level_key = level
+        self.level = LEVELS[level]
+        self.bot = ScriptedBot(level, self.rng)
+        self.hand_sign = 1.0 if hand.upper() == "R" else -1.0
+        self.time_scale = time_scale
+        self.log = log
+        self.score = {"player": 0, "bot": 0}
+        self.state = "serve"          # serve | rally | point | over
+        self.server = "player"
+        self.winner: str | None = None
+        self.timer = 0.0
+        self.ball = self._serve_ball()
+        self.hitter = "player"
+        self.receiver = "bot"
+        self.bounces_recv = 0
+        self.net_touched = False
+        self.serving_shot = False
+        self.apex = 0.0
+        self.pending: Pending | None = None
+        self.predicted: tuple[float, ph.Ball] | None = None   # (ideal onset, ball at contact) for the cue ring
+        self.bot_target_x = 0.0
+        self.swings: list[SwingEvent] = []
+        self.events: list[tuple] = []          # for sounds and effects: (kind, x, y, z)
+        self.trail: deque = deque(maxlen=16)
+        self.feedback: Feedback | None = None
+        self.banner: Feedback | None = None
+        self.last_stroke: tuple[str, float, float] | None = None   # name, confidence, power
+        self.paddle = {"player": [0.25 * self.hand_sign, 0.15], "bot": [-0.25, 0.15]}
+        self.rally = 0
+        self.side_stats = {"fh": [0, 0], "bh": [0, 0]}   # [returned, attempts]
+        self.stats = Stats()
+        self.hint_time = -10.0
+
+    # ---- Helpers -------------------------------------------------------------
+    def _serve_ball(self) -> ph.Ball:
+        if self.server == "player":
+            return ph.Ball(0.28 * self.hand_sign, -0.12, 0.24)
+        return ph.Ball(-0.28, ph.TABLE_L + 0.12, 0.24)
+
+    def player_side(self, x: float) -> str:
+        return "fh" if x * self.hand_sign >= 0 else "bh"
+
+    def player_weak_x(self) -> float:
+        def rate(s):
+            ok, n = self.side_stats[s]
+            return (ok + 1) / (n + 2)
+        weak = "fh" if rate("fh") < rate("bh") else "bh"
+        return (0.42 if weak == "fh" else -0.42) * self.hand_sign
+
+    def _set_feedback(self, text: str, sub: str, color, now: float) -> None:
+        self.feedback = Feedback(text, sub, color, now)
+
+    def _launch(self, shot: shots.Shot, hitter: str, now: float) -> None:
+        b = self.ball
+        b.vx, b.vy, b.vz = shot.vel
+        b.spin = shot.spin
+        self.hitter, self.receiver = hitter, ph.other(hitter)
+        self.bounces_recv = 0
+        self.net_touched = False
+        self.apex = 0.0
+        self.rally += 1
+        self.events.append(("hit", b.x, b.y, b.z))
+        self.predicted = None
+        pred = ph.predict_contact(b, self.receiver)
+        if pred is not None:
+            t, cb = pred
+            if self.receiver == "player":
+                self.predicted = (now + t / self.time_scale - LEAD_S, cb)
+            else:
+                self.bot_target_x = cb.x
+
+    # ---- Scoring -------------------------------------------------------------
+    def _point(self, winner: str, reason: str, now: float) -> None:
+        if self.state != "rally" and self.state != "serve":
+            return
+        self.score[winner] += 1
+        self.stats.longest_rally = max(self.stats.longest_rally, self.rally)
+        self.state = "point"
+        self.timer = 0.0
+        self.pending = None
+        self.predicted = None
+        who = "YOU" if winner == "player" else "BOT"
+        self.banner = Feedback(f"POINT {who}", reason, (90, 220, 130) if winner == "player" else (240, 110, 100), now)
+        self.events.append(("point", winner, 0, 0))
+        a, b = self.score["player"], self.score["bot"]
+        if max(a, b) >= WIN_POINTS and abs(a - b) >= 2:
+            self.state = "over"
+            self.winner = "player" if a > b else "bot"
+            self.events.append(("over", self.winner, 0, 0))
+
+    def _next_server(self) -> str:
+        a, b = self.score["player"], self.score["bot"]
+        total = a + b
+        if a >= WIN_POINTS - 1 and b >= WIN_POINTS - 1:
+            turns = (WIN_POINTS - 1) + (total - 2 * (WIN_POINTS - 1))   # every point at deuce
+        else:
+            turns = total // 2
+        return "player" if turns % 2 == 0 else "bot"
+
+    # ---- Update --------------------------------------------------------------
+    def update(self, now: float, dt: float, new_swings: list[SwingEvent]) -> None:
+        self.events = []
+        self.swings += new_swings
+        self.swings = [s for s in self.swings if s.onset > now - 3.0]
+        self.timer += dt
+        if new_swings:
+            s = new_swings[-1]
+            name = "Auto" if s.cls == AUTO_CLASS else P.CLASS_LABELS[s.cls] if 0 <= s.cls < 6 else "?"
+            self.last_stroke = (name, s.confidence, s.power)
+
+        if self.state == "serve":
+            self._update_serve(now)
+        elif self.state == "rally":
+            self._update_rally(now, dt)
+        elif self.state in ("point", "over"):
+            self._fly(dt, rules=False, now=now)
+            if self.state == "point" and self.timer > POINT_PAUSE_S:
+                self.server = self._next_server()
+                self.state = "serve"
+                self.timer = 0.0
+                self.rally = 0
+                self.ball = self._serve_ball()
+                self.trail.clear()
+                self.swings = []
+        self._move_paddles(dt)
+
+    def _usable(self, s: SwingEvent) -> bool:
+        return s.cls == AUTO_CLASS or (1 <= s.cls <= 5 and s.confidence >= MIN_CONFIDENCE)
+
+    def _update_serve(self, now: float) -> None:
+        b = self.ball
+        b.z = 0.24 + 0.07 * abs(math.sin(self.timer * 3.0))     # ball bouncing in the hand
+        if self.server == "player":
+            for s in self.swings:
+                if not self._usable(s):
+                    continue
+                cls = 1 if s.cls == AUTO_CLASS else s.cls
+                if cls not in shots.FOREHAND_STROKES:
+                    if now - self.hint_time > 2:
+                        self.hint_time = now
+                        self._set_feedback("Serve with a forehand", "", (240, 200, 90), now)
+                    continue
+                shot = shots.hit(b, "player", cls, s.power, None, "fh", 0.0, 1.0, self.rng, serve=True)
+                self.swings = []
+                self.serving_shot = True
+                self._launch(shot, "player", now)
+                self.state = "rally"
+                return
+            self.swings = []
+        elif self.timer > BOT_SERVE_DELAY_S:
+            shot = shots.hit(b, "bot", 1, self.rng.uniform(0.4, 0.8), None, "fh", 0.0, 1.0, self.rng,
+                             speed_mult=self.level.speed, force_error=self.bot.serve_fault(), serve=True)
+            self.serving_shot = True
+            self._launch(shot, "bot", now)
+            self.state = "rally"
+
+    def _update_rally(self, now: float, dt: float) -> None:
+        if self.pending is not None:
+            self._resolve_pending(now)
+            return
+        self._fly(dt, rules=True, now=now)
+
+    def _fly(self, dt: float, rules: bool, now: float) -> None:
+        b = self.ball
+        if not b.alive:
+            return
+        steps = max(1, round(dt * self.time_scale / ph.SUBSTEP))
+        for k in range(steps):
+            for kind, side in ph.step(b):
+                if kind == "bounce":
+                    self.events.append(("bounce", b.x, b.y, b.z))
+                if rules:
+                    self._rule(kind, side, now)
+            if self.bounces_recv >= 1:
+                self.apex = max(self.apex, b.z)
+            if rules and self.state == "rally":
+                if not b.alive or abs(b.x) > 1.8 or b.y < -1.4 or b.y > ph.TABLE_L + 1.4:
+                    self._dead_ball(now)
+                    break
+                if ph.contact_ready(b, self.receiver, self.bounces_recv):
+                    t_contact = now - dt + (k + 1) * ph.SUBSTEP / self.time_scale
+                    if self.receiver == "player":
+                        self.pending = Pending(t_contact, t_contact - LEAD_S, b.copy())
+                        self._resolve_pending(now)
+                    else:
+                        self._bot_hit(now)
+                    break
+            if self.state not in ("rally", "point", "over"):
+                break
+        self.trail.append((b.x, b.y, b.z))
+
+    def _rule(self, kind: str, side: str | None, now: float) -> None:
+        if self.state != "rally":
+            return
+        if kind == "net":
+            self.net_touched = True
+        elif kind == "bounce":
+            if side == self.receiver:
+                self.bounces_recv += 1
+                self.serving_shot = False
+                if self.bounces_recv >= 2:
+                    self._point(self.hitter, "Double bounce", now)
+            else:
+                self._point(self.receiver, "Net" if self.net_touched else "Own side", now)
+
+    def _dead_ball(self, now: float) -> None:
+        if self.bounces_recv == 0:
+            reason = "Net" if self.net_touched else "Out"
+            self._point(self.receiver, reason, now)
+        else:
+            self._point(self.hitter, "Winner", now)
+
+    # ---- Player contact ------------------------------------------------------
+    def _resolve_pending(self, now: float) -> None:
+        p = self.pending
+        assert p is not None
+        self.ball.x, self.ball.y, self.ball.z = p.ball.x, p.ball.y, p.ball.z
+        best, best_err = None, None
+        for s in self.swings:
+            if not self._usable(s):
+                continue
+            err = s.onset - p.ideal_onset
+            if abs(err) <= shots.WEAK_S and (best is None or abs(err) < abs(best_err)):
+                best, best_err = s, err
+        if best is not None:
+            self._player_hit(best, best_err, now)
+            return
+        if now - p.contact_time < MAX_WAIT_S:
+            return
+        # Missed: say why.
+        errs = [s.onset - p.ideal_onset for s in self.swings if self._usable(s)
+                and -1.0 < s.onset - p.ideal_onset < 0.8]
+        if errs:
+            e = min(errs, key=abs)
+            why = f"too {'early' if e < 0 else 'late'} ({abs(e) * 1000:.0f} ms)"
+        elif any(not self._usable(s) for s in self.swings):
+            why = "stroke not recognised"
+        else:
+            why = "no swing"
+        side = self.player_side(p.ball.x)
+        self.side_stats[side][1] += 1
+        self.stats.misses += 1
+        self._set_feedback("MISS", why, (240, 100, 90), now)
+        self._log(p.ball, None, None, why)
+        self.pending = None
+        self.ball = p.ball.copy()
+        self.swings = []
+        self._point("bot", f"Missed: {why}", now)
+
+    def _player_hit(self, s: SwingEvent, err: float, now: float) -> None:
+        p = self.pending
+        contact = p.ball
+        side = self.player_side(contact.x)
+        cls = s.cls if s.cls != AUTO_CLASS else (1 if side == "fh" else 2)
+        shot = shots.hit(contact, "player", cls, s.power, err, side, contact.spin, self.apex, self.rng)
+        self.pending = None
+        self.swings = [x for x in self.swings if x.onset > s.onset + 0.25]
+        self.side_stats[side][1] += 1
+        if shot is None:
+            return
+        if shot.error is None:
+            self.side_stats[side][0] += 1
+        self.stats.hits += 1
+        self.stats.timing_abs_ms.append(abs(err) * 1000)
+        ms = f"{'early' if err < 0 else 'late'} {abs(err) * 1000:.0f} ms"
+        if shot.grade == "clean":
+            self.stats.clean += 1
+            label = "PERFECT" if abs(err) <= 0.04 else "GOOD"
+            self._set_feedback(label, ms, (110, 230, 140), now)
+        else:
+            self.stats.weak += 1
+            self._set_feedback("WEAK", ms, (245, 190, 80), now)
+        name = shots.STROKES[cls].name if s.cls != AUTO_CLASS else f"Auto {shots.STROKES[cls].short}"
+        self.last_stroke = (name, s.confidence, s.power)
+        self.ball = contact.copy()
+        self._log(contact, cls, s, shot.grade + (f"/{shot.error}" if shot.error else ""), err)
+        self._launch(shot, "player", now)
+
+    def _bot_hit(self, now: float) -> None:
+        b = self.ball
+        sw = self.bot.swing(b, b.spin, self.player_weak_x())
+        shot = shots.hit(b, "bot", sw.cls, sw.power, sw.timing_err, self.bot.body_side(b.x), b.spin, self.apex,
+                         self.rng, speed_mult=self.level.speed, force_error=sw.force_error, aim_x=sw.aim_x)
+        if shot is None:
+            self._point("player", "Bot missed", now)
+            return
+        self._launch(shot, "bot", now)
+
+    def _log(self, contact: ph.Ball, cls, s: SwingEvent | None, outcome: str, err: float | None = None) -> None:
+        if self.log is None:
+            return
+        self.log.write(incoming_speed=f"{contact.speed_h():.2f}", incoming_spin=f"{contact.spin:.2f}",
+                       bounce_depth=f"{contact.y:.2f}", contact_x=f"{contact.x:.2f}", contact_z=f"{contact.z:.2f}",
+                       score_you=self.score["player"], score_opp=self.score["bot"],
+                       stroke=cls if cls is not None else "", power=f"{s.power:.2f}" if s else "",
+                       timing_err_ms=f"{err * 1000:.0f}" if err is not None else "", outcome=outcome)
+
+    # ---- Paddles ---------------------------------------------------------------
+    def _move_paddles(self, dt: float) -> None:
+        b = self.ball
+        k = min(1.0, dt * 9)
+        # Player
+        if self.pending is not None:
+            tx, tz = self.pending.ball.x, self.pending.ball.z
+        elif self.predicted is not None:
+            tx, tz = self.predicted[1].x, self.predicted[1].z
+        elif self.state == "serve" and self.server == "player":
+            tx, tz = b.x + 0.05 * self.hand_sign, b.z - 0.05
+        else:
+            tx, tz = 0.15 * self.hand_sign, 0.15
+        pp = self.paddle["player"]
+        pp[0] += (tx - pp[0]) * k
+        pp[1] += (tz - pp[1]) * k
+        # Bot
+        if self.state == "rally" and self.receiver == "bot":
+            tx, tz = self.bot_target_x, max(0.08, min(0.5, b.z if b.y > ph.HALF_L else 0.18))
+        elif self.state == "serve" and self.server == "bot":
+            tx, tz = b.x - 0.05, b.z - 0.05
+        else:
+            tx, tz = -0.15, 0.18
+        bp = self.paddle["bot"]
+        bp[0] += (tx - bp[0]) * k
+        bp[1] += (tz - bp[1]) * k
+
+    # ---- For the HUD -----------------------------------------------------------
+    def board_score(self) -> tuple[int, int, bool]:
+        return self.score["player"], self.score["bot"], self.state == "over"

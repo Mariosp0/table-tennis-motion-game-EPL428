@@ -69,7 +69,38 @@ report says so in its limits section.
 No board at hand? `python -m tools.fake_board` stands in for it on localhost;
 add `--board 127.0.0.1` to the commands above.
 
+**Play the game.**
+
+```
+python -m game.main                      # menu: opponent (1/2/3), input (K/B/D), Enter
+python -m game.main --input board        # play with the board (switches it to Play mode)
+python -m game.main --input demo         # watch the auto player
+```
+
+A ring closes on the point where you meet the ball: start your swing as it
+closes. Keyboard: J forehand drive, F backhand drive, U forehand topspin,
+V backhand slice, Space smash; hold longer for more power. V switches between
+the 3D view and the top-down view. Until the model is on the board, board
+swings are played as forehand or backhand drives depending on the ball's side,
+with your real timing and power.
+
 _Steps 2 to 5 are filled in as they are built._
+
+## Game
+
+| File | Content |
+|---|---|
+| `game/physics.py` | Ball flight with drag and spin, bounce, net and out checks, shot aiming |
+| `game/shots.py` | Stroke table and timing rules: within 120 ms clean, 120-250 ms weak, over 250 ms miss; early goes cross-court, late down the line |
+| `game/bots.py` | Easy / medium / hard scripted opponents |
+| `game/match.py` | Serves, rally rules, scoring to 11 (win by 2, serve every 2 points) |
+| `game/link.py` | Keyboard, board and demo inputs; swing onset on the PC clock |
+| `game/render.py`, `sounds.py` | 3D and top-down views, HUD, synthesised sounds |
+| `game/rally_log.py` | Logs every return to `data/rallies/` for the learned bot |
+
+The board's swing message arrives about 0.3 s after the swing starts. The ball
+waits at your paddle (at most 0.6 s) until the message is in, and the swing is
+judged by its onset time, so the delay never makes a hit late.
 
 ## Firmware
 
