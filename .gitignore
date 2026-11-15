@@ -1,0 +1,22 @@
+# PlatformIO
+.pio/
+.vscode/
+*.elf
+*.bin
+*.o
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Training outputs that can be regenerated
+training/checkpoints/
+*.h5.tmp
+
+# OS / editor
+.DS_Store
+Thumbs.db
+~$*.docx
