@@ -56,7 +56,7 @@ class App:
         if self.input is not None:
             self.input.close()
         if self.input_name == "Board":
-            self.input = BoardInput(self.args.board, self.args.invert_point)
+            self.input = BoardInput(self.args.board)
         elif self.input_name == "Demo":
             self.input = AutoInput(self.rng)
         else:
@@ -64,7 +64,7 @@ class App:
 
     def _new_match(self) -> Match:
         log = RallyLog(self.input_name, self.level, enabled=self.input_name != "Demo" and not self.headless)
-        auto = self.assist or self.input_name == "Demo"
+        auto = self.assist or self.input_name in ("Demo", "Board")   # board: feet move for you, A/D overrides
         return Match(self.level, self.rng, hand=self.args.hand, time_scale=self.args.speed, log=log,
                      auto_move=auto)
 
@@ -143,9 +143,6 @@ class App:
         if k == pygame.K_v:
             self.renderer.toggle_view()
             return True
-        if k == pygame.K_c and isinstance(self.input, BoardInput):
-            self.input.start_calibration()
-            return True
         self.input.handle(event, now)
         return True
 
@@ -154,8 +151,6 @@ class App:
         swings = self.input.poll(now)
         if self.screen_state != "play" or self.paused:
             return
-        if isinstance(self.input, BoardInput) and not self.input.ready():
-            return                                    # calibrating: the match waits
         if isinstance(self.input, AutoInput):
             ideal = m.predicted[0] if m.predicted else None
             cx = m.predicted[1].x if m.predicted else 0.0
@@ -164,7 +159,8 @@ class App:
         right = keys[pygame.K_d] or keys[pygame.K_RIGHT]
         left = keys[pygame.K_a] or keys[pygame.K_LEFT]
         m.set_move(float(right) - float(left))
-        m.set_paddle_pose(self.input.pose() if isinstance(self.input, BoardInput) else None)
+        if isinstance(self.input, BoardInput) and self.input.onsets():
+            m.swing_started(now)
         m.update(now, dt, swings)
         for kind, *_ in m.events:
             self.sounds.play({"bounce": "bounce", "hit": "hit", "point": "point", "over": "over"}.get(kind, ""))
@@ -184,8 +180,7 @@ class App:
             self.renderer.game_over(m)
         elif self.paused:
             self.renderer.paused()
-        elif isinstance(self.input, BoardInput) and self.input.calib_prompt():
-            self.renderer.calibration(self.input.calib_prompt(), self.input.motion.heading())
+
 
 
 def main() -> int:
@@ -199,8 +194,6 @@ def main() -> int:
     ap.add_argument("--move", choices=["keys", "assist"], default="keys",
                     help="keys: move with A/D or arrows; assist: your player moves to the ball")
     ap.add_argument("--mute", action="store_true")
-    ap.add_argument("--invert-point", action="store_true",
-                    help="flip left/right if pointing the paddle moves you the wrong way")
     ap.add_argument("--seed", type=int)
     ap.add_argument("--frames", type=int, help="headless test: run N frames with a virtual clock, then exit")
     ap.add_argument("--screenshot", help="with --frames: save the last frame to this PNG")

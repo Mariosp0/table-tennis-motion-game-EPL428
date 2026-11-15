@@ -26,8 +26,6 @@ class SwingEvent:
     power: float
     source: str
     turn_deg: float | None = None     # paddle turn during the swing (board raw stream only)
-    pose_start: tuple | None = None   # game-frame paddle rotation before the swing
-    pose_contact: tuple | None = None # ... and at contact
     soft: bool = False                # too soft to get the ball over
     effort: str = ""                  # e.g. "4.1 g, 810 dps" for the HUD
 
@@ -86,10 +84,10 @@ class BoardInput:
     name = "Board"
     MATCH_S = 0.08       # board swing message and PC-detected swing are the same swing
 
-    def __init__(self, board_ip: str = "auto", invert_point: bool = False) -> None:
+    def __init__(self, board_ip: str = "auto") -> None:
         from .motion import MotionTracker
         self.link = BoardLink(board_ip, mode=P.MODE_PLAY).start()
-        self.motion = MotionTracker(invert_point)
+        self.motion = MotionTracker()
         self._last_score: tuple | None = None
         self._pc_swings: list = []        # (features, time detected)
         self._board_swings: list = []     # (onset, packet, time received)
@@ -102,9 +100,10 @@ class BoardInput:
     def held_power(self, now: float) -> float:
         return 0.0
 
-    def pose(self):
-        """Live paddle rotation in game coordinates, or None before calibration."""
-        return self.motion.pose() if self.raw_seen else None
+    def onsets(self) -> int:
+        """Swings that have just started (for an immediate swing animation)."""
+        n, self.motion.new_onsets = self.motion.new_onsets, 0
+        return n
 
     def poll(self, now: float) -> list[SwingEvent]:
         samples = self.link.drain_samples()
@@ -123,7 +122,7 @@ class BoardInput:
             match = next((b for b in self._board_swings if abs(b[0] - f.pc_onset) < self.MATCH_S), None)
             if match is None and now - t_det < wait:
                 continue                      # give the board's message a moment to arrive
-            cls, conf = AUTO_CLASS, 1.0
+            cls, conf = (f.cls, f.confidence) if f.cls is not None else (AUTO_CLASS, 1.0)
             if match is not None:
                 self._board_swings.remove(match)
                 pkt = match[1]
@@ -131,8 +130,7 @@ class BoardInput:
                     cls, conf = pkt.cls, pkt.confidence
             self._pc_swings.remove((f, t_det))
             out.append(SwingEvent(f.pc_onset, cls, conf, f.power, "board", turn_deg=f.turn_deg,
-                                  soft=f.soft, effort=f"{f.peak_lin_g:.1f} g, {f.peak_dps:.0f} dps",
-                                  pose_start=f.pose_start, pose_contact=f.pose_contact))
+                                  soft=f.soft, effort=f"{f.peak_lin_g:.1f} g, {f.peak_dps:.0f} dps"))
         # Without the raw stream (old firmware), fall back to the board's own messages.
         for onset, pkt, t_rx in list(self._board_swings):
             if not self.raw_seen or now - t_rx > 0.5:
@@ -143,19 +141,10 @@ class BoardInput:
                     out.append(SwingEvent(onset, cls, conf, pkt.power, "board"))
         return out
 
-    def ready(self) -> bool:
-        return self.motion.ready or not self.raw_seen
 
-    def calib_prompt(self) -> str | None:
-        return self.motion.calib_prompt() if self.raw_seen else None
-
-    def start_calibration(self) -> None:
-        self.motion.start_calibration()
 
     def status(self) -> str:
         if self.link.connected():
-            if self.raw_seen and not self.motion.ready:
-                return "Board: hold the paddle still..."
             st = self.link.status
             batt = f", batt {st.battery}%" if st and st.battery >= 0 else ""
             return f"Board {self.link.board_address()}{batt}"

@@ -349,10 +349,6 @@ class Renderer:
         layer = self._fresh()
         bx = m.body["player"]
         hs = m.hand_sign
-        if m.live is not None:
-            self._live_paddle(layer, m)
-            s.blit(layer, (0, 0))
-            return
         px, pz = m.paddle["player"]
         dx, dy, dz = m.swing_offset("player", now)
         pos = (px + dx, ph.Y_HIT["player"] - 0.06 + dy, pz + dz)
@@ -368,37 +364,6 @@ class Renderer:
             pygame.draw.circle(layer, (*SHIRT, 200), p[:2], self.view.size(0.2, p[2]))
         self._paddle(layer, *pos, PLAYER_RUBBER, hs)
         s.blit(layer, (0, 0))
-
-    def _live_paddle(self, surf, m: Match):
-        """The board's paddle, live: real face angle and handle direction from the sensor."""
-        shoulder, c, n, u = m.live
-        # Orthonormal frame in the paddle face: up the handle axis (u projected into the face) and across.
-        d = sum(a * b for a, b in zip(u, n))
-        up = tuple(a - d * b for a, b in zip(u, n))
-        L = math.sqrt(sum(a * a for a in up)) or 1.0
-        up = tuple(a / L for a in up)
-        across = (n[1] * up[2] - n[2] * up[1], n[2] * up[0] - n[0] * up[2], n[0] * up[1] - n[1] * up[0])
-        r = 0.08
-        rim = [tuple(c[i] + r * (math.cos(t) * up[i] + 0.93 * math.sin(t) * across[i]) for i in range(3))
-               for t in (2 * math.pi * k / 20 for k in range(20))]
-        handle_a = tuple(c[i] + up[i] * r for i in range(3))
-        handle_b = tuple(c[i] + up[i] * (r + 0.10) for i in range(3))
-        pts = self._pts(rim)
-        ha, hb = self.view.project(*handle_a), self.view.project(*handle_b)
-        if isinstance(self.view, Camera3D) and hb:
-            elbow = (hb[0] + m.hand_sign * 140, self.h + 30)
-            pygame.draw.line(surf, (*SKIN, 225), elbow, hb[:2], 30)
-            pygame.draw.circle(surf, (*SKIN, 225), hb[:2], 15)
-        if ha and hb:
-            pygame.draw.line(surf, (150, 105, 60), ha[:2], hb[:2], max(4, int(self.view.size(0.025, ha[2]))))
-        if pts:
-            # From behind you see the back of a face that points at the net: show it darker.
-            facing_camera = n[1] < 0
-            rubber = PLAYER_RUBBER if facing_camera else (150, 32, 40)
-            pygame.draw.polygon(surf, (20, 20, 24), pts, 0)
-            inner = [(cx + (px - cx) * 0.9, cy + (py - cy) * 0.9) for (px, py) in pts
-                     for cx, cy in [(sum(q[0] for q in pts) / len(pts), sum(q[1] for q in pts) / len(pts))]]
-            pygame.draw.polygon(surf, rubber, inner, 0)
 
     def _markers(self, surf, m: Match, now: float, far: bool):
         """Recent bounce marks and the predicted landing spot of the ball in the air."""
@@ -464,11 +429,6 @@ class Renderer:
                                    (bx + lo, y + 0.03, z)])
         # You: a marker in the middle of the rail
         self._poly(surf, (*SHIRT, 230), [(bx - 0.06, y - 0.05, z), (bx + 0.06, y - 0.05, z), (bx, y + 0.07, z)])
-        # Where the paddle points (board): a white tick your player runs towards
-        if m.move_target is not None:
-            t = m.move_target
-            self._poly(surf, (255, 255, 255, 220), [(t - 0.015, y - 0.08, z), (t + 0.015, y - 0.08, z),
-                                                    (t + 0.015, y + 0.08, z), (t - 0.015, y + 0.08, z)])
 
     # ---- HUD -------------------------------------------------------------------
     def _text(self, surf, font, text, color, pos, anchor="topleft", alpha=255):
@@ -543,9 +503,8 @@ class Renderer:
                 col, row = i % 2, i // 2
                 self._text(s, self.f_small, f"{k}  {label}", DIM, (rect.left + 16 + col * 140, rect.top + 58 + row * 18))
         else:
-            self._text(s, self.f_small, "Put the paddle on the ball, swing", DIM, (rect.left + 16, rect.top + 58))
-            line2 = "The paddle face aims the shot" if m.live is not None else "Early = cross-court, late = line"
-            self._text(s, self.f_small, line2, DIM, (rect.left + 16, rect.top + 76))
+            self._text(s, self.f_small, "Swing your stroke as the ring closes", DIM, (rect.left + 16, rect.top + 58))
+            self._text(s, self.f_small, "Swing harder = faster, deeper ball", DIM, (rect.left + 16, rect.top + 76))
 
         if keyboard and held_power > 0:
             self._bar(self.w // 2 - 120, self.h - 40, 240, held_power, AMBER)
@@ -631,20 +590,6 @@ class Renderer:
         self._text(s, self.f_mid, "Enter  to play", GREEN, (cx, rect.bottom - 34), "center")
         self._text(s, self.f_small, "Move with A/D or arrows. Swing as the ring closes: early = cross-court, "
                    "late = down the line, power = depth.", DIM, (cx, rect.bottom + 24), "center")
-
-    def calibration(self, prompt: str, heading: float) -> None:
-        s = self.screen
-        self.dim(150)
-        cx = self.w // 2
-        self._text(s, self.f_big, "CALIBRATE THE PADDLE", WHITE, (cx, self.h // 2 - 110), "center")
-        self._text(s, self.f_mid, prompt, AMBER, (cx, self.h // 2 - 40), "center")
-        # live dial: how far the paddle is turned
-        w = 420
-        pygame.draw.rect(s, (40, 48, 70), (cx - w // 2, self.h // 2 + 20, w, 10), border_radius=5)
-        x = cx + max(-1.0, min(1.0, -heading / 45.0)) * w / 2
-        pygame.draw.circle(s, WHITE, (x, self.h // 2 + 25), 11)
-        self._text(s, self.f_small, f"turn {heading:+.0f} deg", DIM, (cx, self.h // 2 + 48), "midtop")
-        self._text(s, self.f_small, "Press C during play to calibrate again", DIM, (cx, self.h // 2 + 80), "midtop")
 
     def paused(self) -> None:
         self.dim(140)

@@ -27,7 +27,7 @@ None, forehand drive, backhand drive, forehand topspin, backhand slice, smash.
 |---|---|
 | `firmware/` | PlatformIO project, built on the Lab 3 support library |
 | `common/` | Python code shared by training and game: protocol, windowing, board link |
-| `tools/` | `fake_board.py`, a board stand-in for testing without hardware |
+| `tools/` | `fake_board.py` (board stand-in), `motion_test.py` (guided motion capture), `make_templates.py` |
 | `data/` | Raw CSV recordings (`data/raw/S1/...`, one folder per session) and `windows.npz` |
 | `training/` | `make_windows.py`, `train.py`, `evaluate.py`, `export_tflite.py` |
 | `game/` | pygame game and bots |
@@ -77,19 +77,15 @@ python -m game.main --input board        # play with the board (switches it to P
 python -m game.main --input demo         # watch the auto player
 ```
 
-**With the board, the motion is real.** The board streams its raw samples
-during play and the PC (`game/motion.py`) tracks the paddle:
-- *Point the paddle* towards the ball (turn it left or right from your ready
-  pose) and your player runs there. A motion sensor cannot tell where your hand
-  is in space, but it can tell which way the paddle points. Hold the paddle
-  still for a moment before serving to set the ready pose. If left and right
-  are swapped, start the game with `--invert-point`.
-- *Power* comes from how hard you swing (peak acceleration and rotation): a
-  full arm swing reaches about 4-6 g, a wrist flick stays under 1.6 g and goes
-  into the net as "too soft".
-- *Direction* comes from how much the paddle turns during the swing compared
-  with your usual swing: more across the body goes cross-court, straighter goes
-  down the line.
+**With the board.** The board decides *which* stroke, *when* and *how hard*;
+the game moves your feet to the ball (A/D or the arrows override). A motion
+test (`python -m tools.motion_test`) showed why: each stroke rotates the paddle
+about its own axis, so strokes are easy to tell apart, but one sensor on the
+paddle cannot tell where the hand is. Until the board's CNN is trained, strokes
+are recognised from your own example swings (`python -m tools.make_templates`
+builds `data/stroke_templates.json`; 14 of 18 test swings recognised
+leave-one-out). Power comes from how hard you swing (a wrist flick under 1.6 g
+goes into the net), and the swing animation starts the moment you swing.
 
 An amber target shows where the bot's ball will bounce on your side, and a
 ghost paddle with a height line shows where you will meet it. Move with A/D or
@@ -115,7 +111,8 @@ _Steps 2 to 5 are filled in as they are built._
 | `game/bots.py` | Easy / medium / hard scripted opponents |
 | `game/match.py` | Movement and reach, serves, rally rules, scoring to 11 (win by 2, serve every 2 points) |
 | `game/link.py` | Keyboard, board and demo inputs; swing onset on the PC clock |
-| `game/motion.py` | Paddle orientation (complementary filter), pointing, swing power and direction from the raw stream |
+| `game/motion.py` | Swing power, direction and onset from the board's raw stream |
+| `game/stroke_id.py` | Stroke recognition from your example swings (k nearest neighbours) |
 | `game/render.py`, `sounds.py` | 3D arena and top-down views, landing and hitting guides, swing animation, HUD, sounds |
 | `game/rally_log.py` | Logs every return to `data/rallies/` for the learned bot |
 
