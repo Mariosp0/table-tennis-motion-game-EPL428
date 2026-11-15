@@ -23,7 +23,7 @@ constexpr float GYRO_SCALE = 1024.0f;       // dps    -> -1..1
 constexpr const char *AP_PREFIX = "TTPaddle-";   // + last 4 hex digits of the MAC
 constexpr const char *AP_PASSWORD = "pingpong428";
 constexpr uint16_t UDP_PORT = 4210;              // board listens and sends from here
-constexpr int RAW_PER_PACKET = 10;               // 20 packets/s in Record mode
+constexpr int RAW_PER_PACKET = 5;                // 40 packets/s: 25 ms batches keep play responsive
 constexpr uint32_t STATUS_PERIOD_MS = 1000;
 constexpr uint32_t PEER_TIMEOUT_MS = 5000;       // forget the PC after silence
 

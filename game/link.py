@@ -92,6 +92,7 @@ class BoardInput:
         self._pc_swings: list = []        # (features, time detected)
         self._board_swings: list = []     # (onset, packet, time received)
         self.raw_seen = False
+        self.board_has_model: bool | None = None
 
     def handle(self, event, now: float) -> None:
         pass
@@ -110,12 +111,14 @@ class BoardInput:
                 self._pc_swings.append((f, now))
         while self.link.swings:
             onset, pkt = self.link.swings.popleft()
+            self.board_has_model = pkt.cls != P.NO_MODEL
             self._board_swings.append((onset, pkt, now))
         out = []
+        wait = 0.15 if self.board_has_model else 0.0   # only wait for the class when there is a model
         # Pair PC-detected swings (power, direction) with board messages (class).
         for f, t_det in list(self._pc_swings):
             match = next((b for b in self._board_swings if abs(b[0] - f.pc_onset) < self.MATCH_S), None)
-            if match is None and now - t_det < 0.15:
+            if match is None and now - t_det < wait:
                 continue                      # give the board's message a moment to arrive
             cls, conf = AUTO_CLASS, 1.0
             if match is not None:
@@ -137,7 +140,13 @@ class BoardInput:
         return out
 
     def ready(self) -> bool:
-        return self.motion.ready
+        return self.motion.ready or not self.raw_seen
+
+    def calib_prompt(self) -> str | None:
+        return self.motion.calib_prompt() if self.raw_seen else None
+
+    def start_calibration(self) -> None:
+        self.motion.start_calibration()
 
     def status(self) -> str:
         if self.link.connected():

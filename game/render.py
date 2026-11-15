@@ -139,7 +139,12 @@ class Renderer:
             t = yy / self.h
             c = tuple(int(BG_TOP[i] + (BG_BOTTOM[i] - BG_TOP[i]) * t) for i in range(3))
             pygame.draw.line(self.gradient, c, (0, yy), (self.w, yy))
+        self.layer = pygame.Surface((self.w, self.h), pygame.SRCALPHA)   # reused every frame
         self._build_static()
+
+    def _fresh(self) -> pygame.Surface:
+        self.layer.fill((0, 0, 0, 0))
+        return self.layer
 
     # ---- Static layers -----------------------------------------------------------
     @property
@@ -341,7 +346,7 @@ class Renderer:
 
     def _player(self, s, m: Match, now: float):
         """Your body (see-through), arm and paddle, with the swing animation."""
-        layer = pygame.Surface((self.w, self.h), pygame.SRCALPHA)
+        layer = self._fresh()
         bx = m.body["player"]
         hs = m.hand_sign
         px, pz = m.paddle["player"]
@@ -424,6 +429,11 @@ class Renderer:
                                    (bx + lo, y + 0.03, z)])
         # You: a marker in the middle of the rail
         self._poly(surf, (*SHIRT, 230), [(bx - 0.06, y - 0.05, z), (bx + 0.06, y - 0.05, z), (bx, y + 0.07, z)])
+        # Where the paddle points (board): a white tick your player runs towards
+        if m.move_target is not None:
+            t = m.move_target
+            self._poly(surf, (255, 255, 255, 220), [(t - 0.015, y - 0.08, z), (t + 0.015, y - 0.08, z),
+                                                    (t + 0.015, y + 0.08, z), (t - 0.015, y + 0.08, z)])
 
     # ---- HUD -------------------------------------------------------------------
     def _text(self, surf, font, text, color, pos, anchor="topleft", alpha=255):
@@ -510,8 +520,6 @@ class Renderer:
     def draw(self, m: Match, now: float, dt: float, input_status: str, keyboard: bool, held_power: float,
              hud: bool = True) -> None:
         s = self.screen
-        if self.view.set_follow(m.body["player"]):
-            self._build_static()
         b = m.ball
         self.spin_angle += dt * (6 + 30 * abs(b.spin) + 1.5 * b.speed_h()) * (1 if b.spin >= 0 else -1)
         for kind, x, y, z in m.events:
@@ -523,7 +531,7 @@ class Renderer:
         s.blit(self.table, (0, 0))
 
         far_side = b.y > ph.HALF_L
-        far = pygame.Surface((self.w, self.h), pygame.SRCALPHA)
+        far = self._fresh()
         self._markers(far, m, now, far=True)
         self._bot_arm_and_paddle(far, m, now)
         self._trail(far, [p for p in m.trail if p[1] > ph.HALF_L])
@@ -533,7 +541,7 @@ class Renderer:
         s.blit(far, (0, 0))
         s.blit(self.net, (0, 0))
 
-        near = pygame.Surface((self.w, self.h), pygame.SRCALPHA)
+        near = self._fresh()
         self._markers(near, m, now, far=False)
         self._reach_band(near, m)
         self._hit_guide(near, m, now)
@@ -550,9 +558,7 @@ class Renderer:
         s.blit(near, (0, 0))
         self._player(s, m, now)
         if not far_side:
-            top = pygame.Surface((self.w, self.h), pygame.SRCALPHA)
-            self._ball(top, b.x, b.y, b.z, glow=m.pending is not None)
-            s.blit(top, (0, 0))
+            self._ball(s, b.x, b.y, b.z, glow=False)
         if hud:
             self._hud(m, now, input_status, keyboard, held_power)
 
@@ -589,6 +595,20 @@ class Renderer:
         self._text(s, self.f_mid, "Enter  to play", GREEN, (cx, rect.bottom - 34), "center")
         self._text(s, self.f_small, "Move with A/D or arrows. Swing as the ring closes: early = cross-court, "
                    "late = down the line, power = depth.", DIM, (cx, rect.bottom + 24), "center")
+
+    def calibration(self, prompt: str, heading: float) -> None:
+        s = self.screen
+        self.dim(150)
+        cx = self.w // 2
+        self._text(s, self.f_big, "CALIBRATE THE PADDLE", WHITE, (cx, self.h // 2 - 110), "center")
+        self._text(s, self.f_mid, prompt, AMBER, (cx, self.h // 2 - 40), "center")
+        # live dial: how far the paddle is turned
+        w = 420
+        pygame.draw.rect(s, (40, 48, 70), (cx - w // 2, self.h // 2 + 20, w, 10), border_radius=5)
+        x = cx + max(-1.0, min(1.0, -heading / 45.0)) * w / 2
+        pygame.draw.circle(s, WHITE, (x, self.h // 2 + 25), 11)
+        self._text(s, self.f_small, f"turn {heading:+.0f} deg", DIM, (cx, self.h // 2 + 48), "midtop")
+        self._text(s, self.f_small, "Press C during play to calibrate again", DIM, (cx, self.h // 2 + 80), "midtop")
 
     def paused(self) -> None:
         self.dim(140)

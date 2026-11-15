@@ -143,6 +143,9 @@ class App:
         if k == pygame.K_v:
             self.renderer.toggle_view()
             return True
+        if k == pygame.K_c and isinstance(self.input, BoardInput):
+            self.input.start_calibration()
+            return True
         self.input.handle(event, now)
         return True
 
@@ -151,6 +154,8 @@ class App:
         swings = self.input.poll(now)
         if self.screen_state != "play" or self.paused:
             return
+        if isinstance(self.input, BoardInput) and not self.input.ready():
+            return                                    # calibrating: the match waits
         if isinstance(self.input, AutoInput):
             ideal = m.predicted[0] if m.predicted else None
             cx = m.predicted[1].x if m.predicted else 0.0
@@ -179,6 +184,8 @@ class App:
             self.renderer.game_over(m)
         elif self.paused:
             self.renderer.paused()
+        elif isinstance(self.input, BoardInput) and self.input.calib_prompt():
+            self.renderer.calibration(self.input.calib_prompt(), self.input.motion.heading())
 
 
 def main() -> int:

@@ -36,6 +36,8 @@ STRETCH_M = 0.45
 STRETCH_ERROR = 0.15
 PLAYER_SPEED = 3.0       # m/s sideways
 PLAYER_ACCEL = 16.0      # m/s^2
+POINT_SPEED = 5.0        # when following the paddle's pointing
+POINT_ACCEL = 40.0
 BODY_LIMIT = 1.5         # how far the players can move from the centre line
 BOT_SPEED = {"easy": 1.8, "medium": 2.4, "hard": 3.0}
 SWING_ANIM_S = 0.28
@@ -444,12 +446,13 @@ class Match:
                 goal = 0.0
             want = max(-1.0, min(1.0, (goal - self.body["player"]) * 4)) * PLAYER_SPEED
         elif self.move_target is not None:
-            want = max(-1.0, min(1.0, (self.move_target - self.body["player"]) * 5)) * PLAYER_SPEED
+            # Pointing: follow the paddle closely (still limited to a fast sprint).
+            want = max(-1.0, min(1.0, (self.move_target - self.body["player"]) * 8)) * POINT_SPEED
         else:
             want = self.move_axis * PLAYER_SPEED
         if frozen:
             want = 0.0
-        self._approach("player", want, PLAYER_ACCEL, dt)
+        self._approach("player", want, POINT_ACCEL if self.move_target is not None else PLAYER_ACCEL, dt)
         # Bot: runs towards the predicted contact at its level's speed.
         speed = BOT_SPEED[self.level_key]
         if self.state == "rally" and self.receiver == "bot":

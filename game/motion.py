@@ -84,18 +84,23 @@ class MotionTracker:
     def __init__(self, invert_point: bool = False) -> None:
         self.q = (1.0, 0.0, 0.0, 0.0)
         self.bias = [0.0, 0.0, 0.0]
-        self.q_ref = (1.0, 0.0, 0.0, 0.0)  # replaced by the ready pose once the paddle is held still
+        self.q_ref = (1.0, 0.0, 0.0, 0.0)  # ready pose, set during calibration only
         self.invert = -1.0 if invert_point else 1.0
         self.still_run = deque()           # gyro samples while still
+        self.still = False                 # held still for STILL_S
+        # Calibration: ready pose, then point left, then point right.
+        self.calib_step = "center"         # center | left | right | done
+        self.left_deg = -POINT_RANGE_DEG
+        self.right_deg = POINT_RANGE_DEG
         self.ready = False
         # ring of (board index, t_ms, raw6, linear acceleration g, heading deg)
         self.ring: deque = deque(maxlen=W.WINDOW_RAW + 20)
-        self.heading_s = 0.0               # smoothed heading for pointing
+        self.heading_s = 0.0               # lightly smoothed heading for pointing
         # stream onset detector, same rules as the board
         self._above = self._remaining = self._refractory = 0
         self._capturing = False
+        self._emit_in = 0
         self._onset_index = 0
-        self.turn_hist = {"fh": deque(maxlen=12), "bh": deque(maxlen=12)}
         self.last: SwingFeatures | None = None
 
     # ---- Orientation ------------------------------------------------------------
@@ -111,6 +116,7 @@ class MotionTracker:
             f = self._detect(gx, gy, gz, board_to_pc)
             if f:
                 out.append(f)
+        self._calibrate()
         return out
 
     def _update(self, ax, ay, az, gx, gy, gz) -> None:
@@ -124,47 +130,82 @@ class MotionTracker:
             ez = (ax * vy - ay * vx) / an
             wx, wy, wz = wx + KP * ex, wy + KP * ey, wz + KP * ez
         self.q = _qnorm(_qmul(self.q, (1.0, 0.5 * wx * DT, 0.5 * wy * DT, 0.5 * wz * DT)))
-        # Still: learn the gyro bias and take this as the ready pose.
+        # Still: learn the gyro bias (never moves the ready pose).
         gm = math.sqrt(gx * gx + gy * gy + gz * gz)
         if gm < STILL_DPS and 0.9 < an < 1.1:
             self.still_run.append((gx, gy, gz))
             if len(self.still_run) >= STILL_S * W.RATE_HZ:
                 n = len(self.still_run)
-                self.bias = [sum(s[i] for s in self.still_run) / n for i in range(3)]
-                self.q_ref = self.q
-                self.ready = True
+                if gm < 4.0:
+                    self.bias = [sum(s[i] for s in self.still_run) / n for i in range(3)]
+                self.still = True
                 self.still_run.clear()
         else:
             self.still_run.clear()
+            self.still = False
+
+    def start_calibration(self) -> None:
+        self.calib_step = "center"
+        self.ready = False
+
+    def _calibrate(self) -> None:
+        if self.calib_step == "done" or not self.still:
+            return
+        h = self.heading()
+        if self.calib_step == "center":
+            self.q_ref = self.q
+            self.heading_s = 0.0
+            self.calib_step = "left"
+        elif self.calib_step == "left" and abs(h) > 12:
+            self.left_deg = h
+            self.calib_step = "right"
+        elif self.calib_step == "right" and abs(h) > 12 and (h > 0) != (self.left_deg > 0):
+            self.right_deg = h
+            self.calib_step = "done"
+            self.ready = True
+        self.still = False
+
+    def calib_prompt(self) -> str | None:
+        return {"center": "Hold the paddle still in your ready position, pointing at the table",
+                "left": "Now point the paddle to the LEFT side of the table and hold it still",
+                "right": "Now point it to the RIGHT side and hold it still"}.get(self.calib_step)
 
     def heading(self) -> float:
         q_rel = _qmul(self.q, _qconj(self.q_ref))   # world-frame rotation since the ready pose
         return self.invert * _heading(q_rel)
 
-    def point_x(self, dt: float, court_half: float = 1.2) -> float | None:
-        """Where the paddle points, as a sideways court position; None before the first ready pose."""
+    def point_x(self, dt: float, court_half: float = 1.1) -> float | None:
+        """Where the paddle points, as a sideways court position, from your calibrated
+        left and right; None until calibrated."""
         if not self.ready:
             return None
-        k = min(1.0, dt / 0.12)
+        k = min(1.0, dt / 0.04)
         self.heading_s = _wrap(self.heading_s + _wrap(self.heading() - self.heading_s) * k)
         h = self.heading_s
         if abs(h) < POINT_DEADZONE_DEG:
-            h = 0.0
+            return 0.0
+        if (h > 0) == (self.left_deg > 0):
+            edge, side = self.left_deg, -1.0
         else:
-            h -= math.copysign(POINT_DEADZONE_DEG, h)
-        # Turning the paddle left (positive twist) moves you left (-x).
-        return -max(-1.0, min(1.0, h / POINT_RANGE_DEG)) * court_half
+            edge, side = self.right_deg, 1.0
+        frac = (abs(h) - POINT_DEADZONE_DEG) / max(1.0, abs(edge) - POINT_DEADZONE_DEG)
+        return side * min(1.0, frac) * court_half
 
     # ---- Swings -----------------------------------------------------------------
+    EMIT_AFTER = 30      # samples after onset (150 ms, just past contact): report the swing then
+
     def _detect(self, gx, gy, gz, board_to_pc) -> SwingFeatures | None:
         mag = math.sqrt(gx * gx + gy * gy + gz * gz)
+        out = None
         if self._capturing:
             self._remaining -= 1
+            self._emit_in -= 1
+            if self._emit_in == 0:
+                out = self._features(board_to_pc)
             if self._remaining == 0:
                 self._capturing = False
                 self._refractory = W.REFRACTORY_SAMPLES
-                return self._features(board_to_pc)
-            return None
+            return out
         if self._refractory > 0:
             self._refractory -= 1
             self._above = 0
@@ -173,13 +214,16 @@ class MotionTracker:
         if self._above == W.ONSET_COUNT and len(self.ring) >= W.PRE_SAMPLES + W.ONSET_COUNT:
             self._capturing = True
             self._remaining = W.POST_SAMPLES - W.ONSET_COUNT
+            self._emit_in = self.EMIT_AFTER - (W.ONSET_COUNT - 1)
             self._onset_index = self.ring[-1][0] - (W.ONSET_COUNT - 1)
             self._above = 0
         return None
 
     def _features(self, board_to_pc) -> SwingFeatures:
-        win = list(self.ring)[-W.WINDOW_RAW:]
-        onset_pos = W.PRE_SAMPLES
+        ring = list(self.ring)
+        onset_pos = next((i for i, r in enumerate(ring) if r[0] == self._onset_index), len(ring) - self.EMIT_AFTER)
+        win = ring[max(0, onset_pos - W.PRE_SAMPLES):]
+        onset_pos = min(onset_pos, W.PRE_SAMPLES)
         lin = max(r[3] for r in win)
         dps = max(math.sqrt(r[2][3] ** 2 + r[2][4] ** 2 + r[2][5] ** 2) for r in win)
         a = max(0.0, min(1.0, (lin - SOFT_LIN_G) / (FULL_LIN_G - SOFT_LIN_G)))
@@ -191,12 +235,3 @@ class MotionTracker:
         f = SwingFeatures(lin, dps, power, lin < SOFT_LIN_G, turn, board_to_pc(t_onset))
         self.last = f
         return f
-
-    def aim(self, side: str, turn_deg: float) -> float:
-        """-1..1 shot direction from the swing's turn compared with your usual swing on that side.
-        Positive = more across the body than usual (cross-court)."""
-        hist = self.turn_hist[side]
-        usual = sum(hist) / len(hist) if len(hist) >= 3 else turn_deg
-        hist.append(turn_deg)
-        across = 1.0 if usual >= 0 else -1.0     # a backhand turns the other way
-        return max(-1.0, min(1.0, across * (turn_deg - usual) / AIM_RANGE_DEG))
