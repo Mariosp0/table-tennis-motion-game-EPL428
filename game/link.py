@@ -26,6 +26,8 @@ class SwingEvent:
     power: float
     source: str
     turn_deg: float | None = None     # paddle turn during the swing (board raw stream only)
+    pose_start: tuple | None = None   # game-frame paddle rotation before the swing
+    pose_contact: tuple | None = None # ... and at contact
     soft: bool = False                # too soft to get the ball over
     effort: str = ""                  # e.g. "4.1 g, 810 dps" for the HUD
 
@@ -100,8 +102,9 @@ class BoardInput:
     def held_power(self, now: float) -> float:
         return 0.0
 
-    def point_x(self, dt: float) -> float | None:
-        return self.motion.point_x(dt) if self.raw_seen else None
+    def pose(self):
+        """Live paddle rotation in game coordinates, or None before calibration."""
+        return self.motion.pose() if self.raw_seen else None
 
     def poll(self, now: float) -> list[SwingEvent]:
         samples = self.link.drain_samples()
@@ -127,8 +130,9 @@ class BoardInput:
                 if pkt.cls != P.NO_MODEL:
                     cls, conf = pkt.cls, pkt.confidence
             self._pc_swings.remove((f, t_det))
-            out.append(SwingEvent(f.pc_onset, cls, conf, f.power, "board", f.turn_deg, f.soft,
-                                  f"{f.peak_lin_g:.1f} g, {f.peak_dps:.0f} dps"))
+            out.append(SwingEvent(f.pc_onset, cls, conf, f.power, "board", turn_deg=f.turn_deg,
+                                  soft=f.soft, effort=f"{f.peak_lin_g:.1f} g, {f.peak_dps:.0f} dps",
+                                  pose_start=f.pose_start, pose_contact=f.pose_contact))
         # Without the raw stream (old firmware), fall back to the board's own messages.
         for onset, pkt, t_rx in list(self._board_swings):
             if not self.raw_seen or now - t_rx > 0.5:

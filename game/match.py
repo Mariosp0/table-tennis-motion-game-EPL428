@@ -42,6 +42,31 @@ BODY_LIMIT = 1.5         # how far the players can move from the centre line
 BOT_SPEED = {"easy": 1.8, "medium": 2.4, "hard": 3.0}
 SWING_ANIM_S = 0.28
 
+# Live paddle (board): the paddle sits at the end of an arm from the shoulder.
+# In the ready pose the arm reaches forward and down to a point in front of you,
+# with the paddle face towards the net. The board's rotation since the ready
+# pose turns this arm and the paddle face together.
+PADDLE_HIT_X = 0.26      # paddle centre within this of the ball sideways = hit
+PADDLE_HIT_Z = 0.45      # ... and vertically (the arm model height is approximate)
+BODY_STEP_SPEED = 2.6    # with the live paddle your feet step towards the ball (assisted)
+
+
+def _rot(q, v):
+    from .motion import _rotate
+    return _rotate(q, v)
+
+
+def arm_model(body_x: float, hand: float, q):
+    """Shoulder, paddle centre, face normal and handle direction for a game-frame rotation q."""
+    shoulder = (body_x + hand * 0.18, -0.62, 0.42)
+    arm0 = (hand * 0.14, 0.40, -0.27)               # shoulder -> paddle centre, ready pose
+    a = _rot(q, arm0)
+    centre = (shoulder[0] + a[0], shoulder[1] + a[1], shoulder[2] + a[2])
+    n = _rot(q, (0.0, 1.0, 0.0))                    # face towards the net in the ready pose
+    L = math.sqrt(sum(c * c for c in arm0))
+    u = _rot(q, tuple(-c / L for c in arm0))        # from the face towards the hand
+    return shoulder, centre, n, u
+
 
 @dataclass
 class Pending:
@@ -90,6 +115,8 @@ class Match:
         self.body_v = {"player": 0.0, "bot": 0.0}
         self.move_axis = 0.0
         self.move_target: float | None = None      # from pointing the paddle
+        self.pose_q = None                          # live board paddle rotation (game frame)
+        self.live = None                            # (shoulder, centre, normal, handle) of the live paddle
         self.turn_hist = {"fh": deque(maxlen=12), "bh": deque(maxlen=12)}
         self.ball = self._serve_ball()
         self.hitter = "player"
@@ -127,6 +154,28 @@ class Match:
         """axis: keys (-1..1). target: sideways position the paddle points at; keys win when pressed."""
         self.move_axis = max(-1.0, min(1.0, axis))
         self.move_target = target if axis == 0 else None
+
+    def set_paddle_pose(self, q) -> None:
+        self.pose_q = q
+
+    def stroke_from_motion(self, s: SwingEvent, side: str) -> tuple[int, str]:
+        """Recognise the stroke from how the paddle moved (until the board's model does it):
+        forehand vs backhand by which way the paddle crosses, topspin = low to high,
+        slice = high to low with an open face, smash = from above and down."""
+        if s.pose_start is None or s.pose_contact is None:
+            return (1 if side == "fh" else 2), "side"
+        bx = self.body["player"]
+        _, p0, _, _ = arm_model(bx, self.hand_sign, s.pose_start)
+        _, p1, n1, _ = arm_model(bx, self.hand_sign, s.pose_contact)
+        dx, dz = p1[0] - p0[0], p1[2] - p0[2]
+        fh = dx * self.hand_sign < 0 if abs(dx) > 0.05 else side == "fh"
+        if p0[2] > 0.42 and dz < -0.15:
+            return 5, "motion"
+        if fh:
+            return (3 if dz > 0.10 else 1), "motion"
+        if dz < -0.06 and n1[2] > 0.12:
+            return 4, "motion"
+        return 2, "motion"
 
     def _swing_aim(self, side: str, turn: float | None) -> float | None:
         """-1..1 from the paddle's turn during the swing compared with your usual swing on that side.
@@ -371,12 +420,41 @@ class Match:
         p = self.pending
         contact = p.ball
         side = self.player_side(contact.x)
-        cls = s.cls if s.cls != AUTO_CLASS else (1 if side == "fh" else 2)
+        how = "model"
+        if s.cls == AUTO_CLASS:
+            cls, how = self.stroke_from_motion(s, side)
+        else:
+            cls = s.cls
         stretched = abs(p.reach) > STRETCH_M
         aim = self._swing_aim(side, s.turn_deg)
+        aim_x, force, speed_mult = None, ("net" if s.soft else None), 1.0
+        if s.pose_contact is not None:
+            # Live paddle: was it at the ball, and where did the face point?
+            _, c, n, _ = arm_model(self.body["player"], self.hand_sign, s.pose_contact)
+            off_x, off_z = c[0] - contact.x, c[2] - contact.z
+            if abs(off_x) > PADDLE_HIT_X or abs(off_z) > PADDLE_HIT_Z:
+                if abs(off_x) > PADDLE_HIT_X:
+                    where = f"{abs(off_x) * 100:.0f} cm {'right' if off_x > 0 else 'left'}"
+                else:
+                    where = f"{abs(off_z) * 100:.0f} cm too {'high' if off_z > 0 else 'low'}"
+                self._miss(f"paddle {where} of the ball", now)
+                return
+            stretched = stretched or abs(off_x) > PADDLE_HIT_X * 0.6
+            if n[1] < 0.25:
+                force = force or "wide"                       # face not towards the net
+            else:
+                depth_y = ph.TABLE_L * 0.8
+                aim_x = contact.x + (depth_y - contact.y) * n[0] / n[1]
+                if abs(aim_x) > ph.TABLE_W / 2 + 0.05:
+                    force = force or "wide"
+                aim = None
+            if n[2] > 0.25:                                   # open face: higher, slower
+                speed_mult *= 0.85
+            elif n[2] < -0.3 and shots.STROKES[cls].spin <= 0 and self.rng.random() < min(0.9, -n[2]):
+                force = force or "net"                        # closed face without topspin
         shot = shots.hit(contact, "player", cls, s.power, err, side, contact.spin, self.apex, self.rng,
-                         extra_error=STRETCH_ERROR if stretched else 0.0,
-                         force_error="net" if s.soft else None, aim=aim)
+                         speed_mult=speed_mult, extra_error=STRETCH_ERROR if stretched else 0.0,
+                         force_error=force, aim=aim, aim_x=aim_x)
         self.pending = None
         self.swings = [x for x in self.swings if x.onset > s.onset + 0.25]
         self.side_stats[side][1] += 1
@@ -401,7 +479,7 @@ class Match:
         else:
             self.stats.weak += 1
             self._set_feedback("WEAK", sub, (245, 190, 80), now)
-        name = shots.STROKES[cls].name if s.cls != AUTO_CLASS else f"Auto {shots.STROKES[cls].short}"
+        name = shots.STROKES[cls].name if how != "side" else f"Auto {shots.STROKES[cls].short}"
         self.last_stroke = (name, s.confidence, s.power)
         self.last_effort = s.effort
         self.swing_anim["player"] = (cls, now)
@@ -439,12 +517,14 @@ class Match:
     def _move_bodies(self, dt: float) -> None:
         frozen = self.pending is not None
         # Player: keys, or assist that walks towards the predicted contact.
-        if self.auto_move:
+        live = self.pose_q is not None and self.move_axis == 0
+        if self.auto_move or live:
             if self.predicted is not None and self.state == "rally":
                 goal = self.predicted[1].x - 0.35 * self.hand_sign * (1 if self.predicted[1].x >= self.body["player"] else -1)
             else:
                 goal = 0.0
-            want = max(-1.0, min(1.0, (goal - self.body["player"]) * 4)) * PLAYER_SPEED
+            speed = BODY_STEP_SPEED if live and not self.auto_move else PLAYER_SPEED
+            want = max(-1.0, min(1.0, (goal - self.body["player"]) * 4)) * speed
         elif self.move_target is not None:
             # Pointing: follow the paddle closely (still limited to a fast sprint).
             want = max(-1.0, min(1.0, (self.move_target - self.body["player"]) * 8)) * POINT_SPEED
@@ -488,8 +568,13 @@ class Match:
             tx, tz = bx + 0.3 * self.hand_sign, 0.15
         tx = bx + max(-REACH_M, min(REACH_M, tx - bx))
         pp = self.paddle["player"]
-        pp[0] += (tx - pp[0]) * k
-        pp[1] += (tz - pp[1]) * k
+        if self.pose_q is not None:
+            self.live = arm_model(bx, self.hand_sign, self.pose_q)
+            pp[0], pp[1] = self.live[1][0], self.live[1][2]
+        else:
+            self.live = None
+            pp[0] += (tx - pp[0]) * k
+            pp[1] += (tz - pp[1]) * k
         # Bot paddle
         bb = self.body["bot"]
         if self.state == "rally" and self.receiver == "bot":

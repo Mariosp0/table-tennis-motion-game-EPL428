@@ -163,8 +163,8 @@ class App:
         keys = pygame.key.get_pressed()
         right = keys[pygame.K_d] or keys[pygame.K_RIGHT]
         left = keys[pygame.K_a] or keys[pygame.K_LEFT]
-        target = self.input.point_x(dt) if isinstance(self.input, BoardInput) else None
-        m.set_move(float(right) - float(left), target)
+        m.set_move(float(right) - float(left))
+        m.set_paddle_pose(self.input.pose() if isinstance(self.input, BoardInput) else None)
         m.update(now, dt, swings)
         for kind, *_ in m.events:
             self.sounds.play({"bounce": "bounce", "hit": "hit", "point": "point", "over": "over"}.get(kind, ""))

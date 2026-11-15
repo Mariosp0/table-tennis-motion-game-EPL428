@@ -33,7 +33,8 @@ POINT_DEADZONE_DEG = 4.0
 SOFT_LIN_G = 1.6               # swings below this linear acceleration are "too soft"
 FULL_LIN_G = 5.5               # ... and at this they are full power
 SOFT_DPS, FULL_DPS = 400.0, 1000.0
-AIM_RANGE_DEG = 25.0           # turn beyond your usual swing that sends the ball to the side line
+AIM_RANGE_DEG = 25.0
+PUSH_G = 0.8                   # horizontal acceleration that starts the calibration push           # turn beyond your usual swing that sends the ball to the side line
 
 
 def _qmul(a, b):
@@ -64,6 +65,12 @@ def _wrap(deg: float) -> float:
     return (deg + 180.0) % 360.0 - 180.0
 
 
+def _rotate(q, v):
+    """Rotate vector v by quaternion q (sensor frame -> world frame for the filter's q)."""
+    r = _qmul(_qmul(q, (0.0, v[0], v[1], v[2])), _qconj(q))
+    return r[1], r[2], r[3]
+
+
 def _heading(q_rel) -> float:
     """Twist of a world-frame rotation about the vertical axis, in degrees (-180..180)."""
     w, _, _, z = q_rel
@@ -78,6 +85,8 @@ class SwingFeatures:
     soft: bool
     turn_deg: float            # heading change from swing start to contact
     pc_onset: float            # onset on the PC clock
+    pose_start: tuple | None = None    # game-frame paddle rotation 50 ms before onset
+    pose_contact: tuple | None = None  # ... and at contact (120 ms after onset)
 
 
 class MotionTracker:
@@ -89,9 +98,9 @@ class MotionTracker:
         self.still_run = deque()           # gyro samples while still
         self.still = False                 # held still for STILL_S
         # Calibration: ready pose, then point left, then point right.
-        self.calib_step = "center"         # center | left | right | done
-        self.left_deg = -POINT_RANGE_DEG
-        self.right_deg = POINT_RANGE_DEG
+        self.calib_step = "center"         # center | push | done
+        self.yaw_to_game = 0.0             # turns the filter's world frame so the net is +y
+        self._push: list = []
         self.ready = False
         # ring of (board index, t_ms, raw6, linear acceleration g, heading deg)
         self.ring: deque = deque(maxlen=W.WINDOW_RAW + 20)
@@ -109,10 +118,11 @@ class MotionTracker:
         out = []
         for idx, t_ms, ax, ay, az, gx, gy, gz in samples:
             self._update(ax, ay, az, gx, gy, gz)
+            self._watch_push(ax, ay, az)
             g = _gravity_body(self.q)
             lin = math.sqrt((ax - g[0]) ** 2 + (ay - g[1]) ** 2 + (az - g[2]) ** 2)
             head = self.heading()
-            self.ring.append((idx, t_ms, (ax, ay, az, gx, gy, gz), lin, head))
+            self.ring.append((idx, t_ms, (ax, ay, az, gx, gy, gz), lin, head, self.q))
             f = self._detect(gx, gy, gz, board_to_pc)
             if f:
                 out.append(f)
@@ -147,49 +157,58 @@ class MotionTracker:
     def start_calibration(self) -> None:
         self.calib_step = "center"
         self.ready = False
+        self._push = []
 
     def _calibrate(self) -> None:
-        if self.calib_step == "done" or not self.still:
-            return
-        h = self.heading()
-        if self.calib_step == "center":
+        if self.calib_step == "center" and self.still:
             self.q_ref = self.q
             self.heading_s = 0.0
-            self.calib_step = "left"
-        elif self.calib_step == "left" and abs(h) > 12:
-            self.left_deg = h
-            self.calib_step = "right"
-        elif self.calib_step == "right" and abs(h) > 12 and (h > 0) != (self.left_deg > 0):
-            self.right_deg = h
-            self.calib_step = "done"
-            self.ready = True
-        self.still = False
+            self.calib_step = "push"
+            self._push = []
+            self.still = False
+
+    def _watch_push(self, ax, ay, az) -> None:
+        """Calibration step 2: a short push towards the net shows which way is forward."""
+        if self.calib_step != "push":
+            return
+        wx, wy, wz = _rotate(self.q, (ax, ay, az))
+        wz -= 1.0                                   # remove gravity (in g)
+        if self._push or math.hypot(wx, wy) > PUSH_G:
+            self._push.append((wx, wy))
+            if len(self._push) >= 24:               # first 120 ms of the push
+                fx = sum(p[0] for p in self._push)
+                fy = sum(p[1] for p in self._push)
+                self.yaw_to_game = math.atan2(fx, fy)   # rotate the push direction onto +y (the net)
+                self.calib_step = "done"
+                self.ready = True
+                self._push = []
 
     def calib_prompt(self) -> str | None:
-        return {"center": "Hold the paddle still in your ready position, pointing at the table",
-                "left": "Now point the paddle to the LEFT side of the table and hold it still",
-                "right": "Now point it to the RIGHT side and hold it still"}.get(self.calib_step)
+        return {"center": "Hold the paddle still in your ready position, face towards the net",
+                "push": "Now make one short, firm push towards the net"}.get(self.calib_step)
 
     def heading(self) -> float:
         q_rel = _qmul(self.q, _qconj(self.q_ref))   # world-frame rotation since the ready pose
         return self.invert * _heading(q_rel)
 
-    def point_x(self, dt: float, court_half: float = 1.1) -> float | None:
-        """Where the paddle points, as a sideways court position, from your calibrated
-        left and right; None until calibrated."""
+    def to_game(self, q):
         if not self.ready:
             return None
-        k = min(1.0, dt / 0.04)
-        self.heading_s = _wrap(self.heading_s + _wrap(self.heading() - self.heading_s) * k)
-        h = self.heading_s
-        if abs(h) < POINT_DEADZONE_DEG:
-            return 0.0
-        if (h > 0) == (self.left_deg > 0):
-            edge, side = self.left_deg, -1.0
-        else:
-            edge, side = self.right_deg, 1.0
-        frac = (abs(h) - POINT_DEADZONE_DEG) / max(1.0, abs(edge) - POINT_DEADZONE_DEG)
-        return side * min(1.0, frac) * court_half
+        q_rel = _qmul(q, _qconj(self.q_ref))
+        h = self.yaw_to_game / 2
+        qz = (math.cos(h), 0.0, 0.0, math.sin(h))
+        return _qmul(_qmul(qz, q_rel), _qconj(qz))
+
+    def pose(self):
+        """Rotation since the ready pose, expressed in game coordinates (x right, y to the net,
+        z up), as a quaternion; None until calibrated. Applied to the ready-pose arm and paddle
+        vectors it gives the live paddle."""
+        if not self.ready:
+            return None
+        q_rel = _qmul(self.q, _qconj(self.q_ref))
+        h = self.yaw_to_game / 2
+        qz = (math.cos(h), 0.0, 0.0, math.sin(h))
+        return _qmul(_qmul(qz, q_rel), _qconj(qz))
 
     # ---- Swings -----------------------------------------------------------------
     EMIT_AFTER = 30      # samples after onset (150 ms, just past contact): report the swing then
@@ -232,6 +251,8 @@ class MotionTracker:
         contact = min(len(win) - 1, onset_pos + 24)          # about 120 ms after onset
         turn = _wrap(win[contact][4] - win[max(0, onset_pos - 10)][4])
         t_onset = win[onset_pos][1]
-        f = SwingFeatures(lin, dps, power, lin < SOFT_LIN_G, turn, board_to_pc(t_onset))
+        start = max(0, onset_pos - 10)
+        f = SwingFeatures(lin, dps, power, lin < SOFT_LIN_G, turn, board_to_pc(t_onset),
+                          self.to_game(win[start][5]), self.to_game(win[contact][5]))
         self.last = f
         return f

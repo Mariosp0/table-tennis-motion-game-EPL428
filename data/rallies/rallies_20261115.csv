@@ -158,3 +158,16 @@ time,input,level,incoming_speed,incoming_spin,bounce_depth,contact_x,contact_z,s
 23:01:46,Board,easy,2.77,0.00,-0.23,-0.01,0.45,0,7,,,,no swing
 23:02:11,Board,easy,3.92,0.00,-0.23,0.61,0.38,0,8,1,0.07,13,clean
 23:02:13,Board,easy,2.71,0.00,-0.23,-0.71,0.46,0,8,,,,"out of reach (0.7 m), move to the ball"
+23:08:38,Board,easy,4.44,0.00,-0.22,0.21,0.22,0,0,1,0.37,42,clean
+23:08:39,Board,easy,2.87,0.00,-0.09,1.78,0.14,0,0,,,,"out of reach (1.8 m), move to the ball"
+23:08:45,Board,easy,4.72,0.00,-0.24,0.71,0.22,0,1,,,,"out of reach (0.7 m), move to the ball"
+23:08:49,Board,easy,2.60,0.00,-0.23,0.36,0.49,0,2,1,0.48,-85,clean
+23:08:50,Board,easy,2.55,0.00,-0.23,0.96,0.53,0,2,,,,"out of reach (1.0 m), move to the ball"
+23:08:54,Board,easy,2.19,0.00,-0.23,0.11,0.62,0,3,1,0.09,-40,clean/net
+23:09:03,Board,easy,2.11,0.00,-0.23,-0.40,0.82,0,4,2,0.10,-78,clean
+23:09:05,Board,easy,3.90,0.00,-0.24,-0.37,0.30,0,4,2,1.00,167,weak
+23:09:07,Board,easy,2.81,0.00,-0.22,0.44,0.43,0,4,1,0.75,-78,clean
+23:09:12,Board,easy,2.53,0.00,-0.23,0.41,0.56,1,4,1,0.60,-114,clean
+23:09:17,Board,easy,2.41,0.00,-0.22,-0.53,0.55,2,4,2,0.20,171,weak
+23:09:23,Board,easy,2.31,0.00,-0.23,1.00,0.57,3,4,,,,"out of reach (1.0 m), move to the ball"
+23:09:27,Board,easy,3.74,0.00,-0.22,-1.46,0.38,3,5,,,,"out of reach (1.5 m), move to the ball"
