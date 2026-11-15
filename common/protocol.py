@@ -87,8 +87,8 @@ def hello(mode: int = MODE_KEEP) -> bytes:
     return _HELLO.pack(b"H", mode)
 
 
-def label(person: int, cls: int, set_no: int) -> bytes:
-    return _LABEL.pack(b"L", person, cls, set_no)
+def label(session: int, cls: int, set_no: int) -> bytes:
+    return _LABEL.pack(b"L", session, cls, set_no)
 
 
 def score(you: int, opp: int, game_over: bool = False) -> bytes:

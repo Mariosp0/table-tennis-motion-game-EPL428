@@ -47,7 +47,7 @@ struct HelloPacket {        // 'H': PC announces itself; optional mode request
 };
 struct LabelPacket {        // 'L': recording prompt shown on the OLED
     char type;
-    uint8_t person;         // 1..99 -> "P01"
+    uint8_t person;         // session number -> "S1"
     uint8_t cls;            // class being recorded
     uint8_t set;            // set number, resets the swing counter when changed
 };

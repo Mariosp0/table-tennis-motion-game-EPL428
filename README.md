@@ -3,7 +3,7 @@
 A LilyGO T-Beam S3 Supreme becomes a wireless table tennis paddle. A small 1D CNN
 on the ESP32 classifies each swing from the QMI8658 motion sensor and sends it over
 Wi-Fi (UDP) to a pygame game on the PC, which turns it into a ball return against a
-bot or a second player. The score is sent back to the board's OLED.
+bot. The score is sent back to the board's OLED.
 
 EPL428 project. The full plan is in [report/Project Plan.docx](report/Project%20Plan.docx).
 
@@ -11,7 +11,7 @@ EPL428 project. The full plan is in [report/Project Plan.docx](report/Project%20
 
 | Metric | Target | Measured |
 |---|---|---|
-| Accuracy, unseen person | ≥ 85% | – |
+| Accuracy, unseen session | ≥ 85% | – |
 | Live-test accuracy on the board | – | – |
 | Model size | < 20 KB | – |
 | Inference time on the board | < 20 ms | – |
@@ -28,7 +28,7 @@ None, forehand drive, backhand drive, forehand topspin, backhand slice, smash.
 | `firmware/` | PlatformIO project, built on the Lab 3 support library |
 | `common/` | Python code shared by training and game: protocol, windowing, board link |
 | `tools/` | `fake_board.py`, a board stand-in for testing without hardware |
-| `data/` | Raw CSV recordings (`data/raw/P01/...`) and `windows.npz` |
+| `data/` | Raw CSV recordings (`data/raw/S1/...`, one folder per session) and `windows.npz` |
 | `training/` | `make_windows.py`, `train.py`, `evaluate.py`, `export_tflite.py` |
 | `game/` | pygame game and bots |
 | `results/` | The 8 plots as PNG and `metrics.json` |
@@ -49,10 +49,16 @@ network `TTPaddle-XXXX` (password `pingpong428`), then:
 
 ```
 python -m training.record --check 60                  # link check: <1% lost, 200 Hz, no clipping
-python -m training.record --person P01 --hand R       # guided session, about 25 minutes
-python -m training.make_windows --check P01           # 95-105 swings per class + plot
-python -m training.make_windows                       # all people -> data/windows.npz
+python -m training.record --session 1 --notes "fresh, standing close"   # about 25 minutes
+python -m training.make_windows --check S1            # 95-105 swings per class + plot
+python -m training.make_windows                       # all sessions -> data/windows.npz
 ```
+
+**Data plan (single person).** All data comes from one player, recorded in 5
+sessions on different days. Between sessions the board is re-taped and stance,
+grip and freshness vary. The model is evaluated leave-one-session-out, and the
+live test uses a sixth day. Accuracy on other people is not measured; the
+report says so in its limits section.
 
 No board at hand? `python -m tools.fake_board` stands in for it on localhost;
 add `--board 127.0.0.1` to the commands above.

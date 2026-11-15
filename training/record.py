@@ -4,10 +4,12 @@ Join the board's Wi-Fi (TTPaddle-XXXX, password in firmware/src/config.h),
 put the board in Record mode (default after power-on), then:
 
     python -m training.record --check 60                 # week-1 checkpoint
-    python -m training.record --person P01 --hand R      # full session, ~25 min
-    python -m training.record --person P01 --hand R --only smash --sets 2
+    python -m training.record --session 1                # full session, ~25 min
+    python -m training.record --session 1 --only smash --sets 2
 
-Each set is saved as data/raw/P01/<class>_s<set>.csv with columns
+One person records 5 sessions on different days; re-tape the board and vary
+stance and grip between sessions. Evaluation leaves one session out.
+Each set is saved as data/raw/S1/<class>_s<set>.csv with columns
 t_ms, ax, ay, az, gx, gy, gz (g and degrees/second, 200 Hz). Existing files
 are skipped, so an interrupted session can be resumed with the same command.
 """
@@ -119,13 +121,12 @@ def run_check(link: BoardLink, seconds: int) -> int:
 
 
 def run_session(link: BoardLink, args) -> int:
-    person = args.person.upper()
-    pnum = int(person[1:])
-    out_dir = RAW_DIR / person
+    session = f"S{args.session}"
+    out_dir = RAW_DIR / session
     out_dir.mkdir(parents=True, exist_ok=True)
     meta_path = out_dir / "meta.json"
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-    meta.update({"person": person, "hand": args.hand.upper(), "date": meta.get("date", str(date.today())),
+    meta.update({"session": session, "hand": args.hand.upper(), "notes": args.notes or meta.get("notes", ""), "date": meta.get("date", str(date.today())),
                  "swings_per_set": args.swings, "sets": args.sets, "rate_hz": W.RATE_HZ})
     meta_path.write_text(json.dumps(meta, indent=2))
 
@@ -139,12 +140,12 @@ def run_session(link: BoardLink, args) -> int:
                 print(f"skip {path.name} (exists)")
                 continue
             while True:
-                link.send(P.label(pnum, ci, s))
+                link.send(P.label(args.session, ci, s))
                 title = P.CLASS_LABELS[ci].upper()
                 if cls == "none":
-                    input(f"\n[{person}] NON-STROKE MOTION, {args.none_seconds} s. Keep moving, never swing. Enter to start")
+                    input(f"\n[{session}] NON-STROKE MOTION, {args.none_seconds} s. Keep moving, never swing. Enter to start")
                 else:
-                    input(f"\n[{person}] {title}  set {s}/{sets}: {args.swings} swings, one per beep. Enter to start")
+                    input(f"\n[{session}] {title}  set {s}/{sets}: {args.swings} swings, one per beep. Enter to start")
                 for k in (3, 2, 1):
                     say(f"  starting in {k}")
                     beep(660, 100)
@@ -166,7 +167,7 @@ def run_session(link: BoardLink, args) -> int:
                     break
                 if ans == "n":
                     break
-    print("\nSession finished. Next: python -m training.make_windows --check", person)
+    print("\nSession finished. Next: python -m training.make_windows --check", session)
     return 0
 
 
@@ -207,7 +208,8 @@ def main() -> int:
     ap.add_argument("--board", default=P.BOARD_IP, help="board IP (127.0.0.1 for tools/fake_board.py)")
     ap.add_argument("--port", type=int, default=P.UDP_PORT)
     ap.add_argument("--check", type=int, metavar="SECONDS", help="link check instead of a session")
-    ap.add_argument("--person", help="P01..P05; no names in the repo")
+    ap.add_argument("--session", type=int, help="session number 1..5, one per day")
+    ap.add_argument("--notes", help="what varied this session, e.g. 're-taped, tired'")
     ap.add_argument("--hand", choices=["L", "R", "l", "r"], default="R")
     ap.add_argument("--only", choices=P.CLASSES, help="record just one class")
     ap.add_argument("--sets", type=int, default=5)
@@ -216,9 +218,8 @@ def main() -> int:
     ap.add_argument("--none-seconds", type=int, default=180)
     ap.add_argument("--overwrite", action="store_true")
     args = ap.parse_args()
-    if args.check is None and not (args.person and len(args.person) == 3 and args.person[0].upper() == "P"
-                                   and args.person[1:].isdigit()):
-        ap.error("give --check SECONDS or --person P01")
+    if args.check is None and not (args.session and 1 <= args.session <= 99):
+        ap.error("give --check SECONDS or --session N")
 
     link = BoardLink(args.board, args.port, mode=P.MODE_RECORD).start()
     try:

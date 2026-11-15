@@ -148,7 +148,7 @@ static void drawScreen(uint32_t now) {
     const char *linkTxt = radio.hasPeer(now) ? "PC ok" : "no PC";
     switch (mode) {
     case MODE_RECORD:
-        snprintf(l[0], 24, "REC  P%02u  set %u", recPerson, recSet);
+        snprintf(l[0], 24, "REC  S%u  set %u", recPerson, recSet);
         snprintf(l[1], 24, "%s", recPerson ? className(recClass) : radio.ssid());
         snprintf(l[2], 24, "Swings %lu", (unsigned long)recSwings);
         snprintf(l[3], 24, "Pkts %lu %s", (unsigned long)rawPackets, linkTxt);

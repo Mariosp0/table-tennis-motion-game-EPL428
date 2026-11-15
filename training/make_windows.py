@@ -1,11 +1,11 @@
 """Cut labelled 50 x 6 windows from the raw recordings.
 
     python -m training.make_windows               # all people -> data/windows.npz
-    python -m training.make_windows --check P01   # quality check after a session
+    python -m training.make_windows --check S1    # quality check after a session
 
 Stroke files: one window per detected swing, using the board's own detector.
 Non-stroke file: every detector trip, topped up with evenly spaced windows so
-each person contributes --none-per-person windows of class 0.
+each session contributes --none-per-session windows of class 0.
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def class_of(path: Path) -> int:
     return P.CLASSES.index(name)
 
 
-def windows_for_person(pdir: Path, none_per_person: int) -> dict:
+def windows_for_session(pdir: Path, none_per_session: int) -> dict:
     X, y, power, files, onsets_out = [], [], [], [], []
     clip = {}
     none_files = sorted(pdir.glob("none_s*.csv"))
@@ -52,7 +52,7 @@ def windows_for_person(pdir: Path, none_per_person: int) -> dict:
         onsets = W.detect_onsets(raw)
         clip[path.name] = W.clipped(raw)
         if cls == 0:
-            want = max(0, none_per_person // max(1, len(none_files)) - len(onsets))
+            want = max(0, none_per_session // max(1, len(none_files)) - len(onsets))
             onsets = sorted(onsets + W.filler_onsets(len(raw), onsets, want))
         for o in onsets:
             X.append(W.cut_window(raw, o))
@@ -63,20 +63,20 @@ def windows_for_person(pdir: Path, none_per_person: int) -> dict:
     return {"X": X, "y": y, "power": power, "file": files, "onset": onsets_out, "clip": clip}
 
 
-def person_meta(pdir: Path) -> dict:
+def session_meta(pdir: Path) -> dict:
     m = pdir / "meta.json"
     return json.loads(m.read_text()) if m.exists() else {"hand": "R"}
 
 
-def check(person: str, none_per_person: int, low: int, high: int) -> int:
-    pdir = RAW_DIR / person
+def check(session: str, none_per_session: int, low: int, high: int) -> int:
+    pdir = RAW_DIR / session
     if not pdir.exists():
         print(f"no recordings in {pdir}")
         return 1
-    res = windows_for_person(pdir, none_per_person)
+    res = windows_for_session(pdir, none_per_session)
     y = np.array(res["y"], dtype=int)
     ok = True
-    print(f"{person}: {len(y)} windows")
+    print(f"{session}: {len(y)} windows")
     for ci, name in enumerate(P.CLASSES):
         n = int((y == ci).sum())
         flag = ""
@@ -88,11 +88,11 @@ def check(person: str, none_per_person: int, low: int, high: int) -> int:
         if a or g:
             print(f"  clipping in {f}: acc {a} samples, gyro {g} samples")
     if len(y):
-        _plot_examples(person, np.array(res["X"]), y)
+        _plot_examples(session, np.array(res["X"]), y)
     return 0 if ok else 1
 
 
-def _plot_examples(person: str, X: np.ndarray, y: np.ndarray, per_class: int = 10) -> None:
+def _plot_examples(session: str, X: np.ndarray, y: np.ndarray, per_class: int = 10) -> None:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -118,28 +118,29 @@ def _plot_examples(person: str, X: np.ndarray, y: np.ndarray, per_class: int = 1
     axes[-1, 0].set_xlabel("ms from onset")
     axes[-1, 1].set_xlabel("ms from onset")
     fig.tight_layout()
-    out = CHECK_DIR / f"{person}.png"
+    out = CHECK_DIR / f"{session}.png"
     fig.savefig(out, dpi=110)
     print(f"  plot of {per_class} random windows per class: {out.relative_to(ROOT)} (red = clipping level)")
 
 
-def build_all(none_per_person: int) -> int:
-    X, y, person, hand, power, files, onsets = [], [], [], [], [], [], []
-    pdirs = sorted(p for p in RAW_DIR.glob("P*") if p.is_dir())
+def build_all(none_per_session: int) -> int:
+    X, y, session, hand, power, files, onsets = [], [], [], [], [], [], []
+    pdirs = sorted((p for p in RAW_DIR.glob("S*") if p.is_dir() and p.name[1:].isdigit()),
+                   key=lambda p: int(p.name[1:]))
     if not pdirs:
         print(f"no recordings under {RAW_DIR}")
         return 1
     for pdir in pdirs:
-        res = windows_for_person(pdir, none_per_person)
+        res = windows_for_session(pdir, none_per_session)
         pid = int(pdir.name[1:])
-        h = person_meta(pdir).get("hand", "R").upper()
+        h = session_meta(pdir).get("hand", "R").upper()
         n = len(res["y"])
         X += res["X"]; y += res["y"]; power += res["power"]; files += res["file"]; onsets += res["onset"]
-        person += [pid] * n
+        session += [pid] * n
         hand += [h] * n
         print(f"{pdir.name} ({h}): {n} windows, per class {np.bincount(res['y'], minlength=6).tolist()}")
     np.savez_compressed(OUT, X=np.array(X, dtype=np.float32), y=np.array(y, dtype=np.int64),
-                        person=np.array(person, dtype=np.int64), hand=np.array(hand),
+                        session=np.array(session, dtype=np.int64), hand=np.array(hand),
                         power=np.array(power, dtype=np.float32), files=np.array(files),
                         onset=np.array(onsets, dtype=np.int64), classes=np.array(P.CLASSES))
     print(f"saved {len(y)} windows to {OUT.relative_to(ROOT)}, shape {np.array(X).shape}")
@@ -148,14 +149,14 @@ def build_all(none_per_person: int) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--check", metavar="PERSON", help="quality check for one person, e.g. P01")
-    ap.add_argument("--none-per-person", type=int, default=100)
+    ap.add_argument("--check", metavar="SESSION", help="quality check for one session, e.g. S1")
+    ap.add_argument("--none-per-session", type=int, default=100)
     ap.add_argument("--low", type=int, default=95)
     ap.add_argument("--high", type=int, default=105)
     args = ap.parse_args()
     if args.check:
-        return check(args.check.upper(), args.none_per_person, args.low, args.high)
-    return build_all(args.none_per_person)
+        return check(args.check.upper(), args.none_per_session, args.low, args.high)
+    return build_all(args.none_per_session)
 
 
 if __name__ == "__main__":
