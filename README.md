@@ -44,8 +44,14 @@ pip install -r requirements.txt
 cd firmware && pio run -t upload && cd ..             # flash the board
 ```
 
-**Step 1: record data.** Power the board from its battery, join its Wi-Fi
-network `TTPaddle-XXXX` (password `pingpong428`), then:
+**Network.** Copy `firmware/src/secrets.example.h` to `firmware/src/secrets.h`
+(git-ignored) and put in a 2.4 GHz network the board should join, such as a
+home router or phone hotspot; the PC can be on the same network by cable. If
+that network is not found, the board hosts its own `TTPaddle-XXXX` (password
+`pingpong428`) for the PC to join. The PC finds the board automatically, and
+the OLED shows the network and IP after power-on.
+
+**Step 1: record data.** Power the board from its battery, then:
 
 ```
 python -m training.record --check 60                  # link check: <1% lost, 200 Hz, no clipping
