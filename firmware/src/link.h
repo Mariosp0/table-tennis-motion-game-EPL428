@@ -1,88 +1,72 @@
 #pragma once
-// Wi-Fi and UDP.
+// The board's link to the PC. Three builds, same interface:
 //
-// 1. If secrets.h names a Wi-Fi network (home router, phone hotspot), the board
-//    joins it as a station. The PC finds the board by broadcasting a hello.
-// 2. Otherwise, or if that network is not found within STA_TIMEOUT_MS, the board
-//    hosts its own network TTPaddle-XXXX at 192.168.4.1.
+//   default        (env t-beams3-supreme)       Wi-Fi and Bluetooth LE at once
+//   -DTT_LINK_WIFI (env t-beams3-supreme-wifi)  Wi-Fi only, see link_wifi.h
+//   -DTT_LINK_BLE  (env t-beams3-supreme-ble)   Bluetooth LE only, see link_ble.h
 //
-// Either way the board listens on UDP 4210 and sends to whoever spoke last.
-#include <WiFi.h>
-#include <WiFiUdp.h>
-#include "config.h"
-#include "protocol.h"
+// With both, the PC picks: whichever link it talks on, the board answers on.
+// If both have a PC, the one heard from most recently wins.
+#if defined(TT_LINK_BLE) && defined(TT_LINK_WIFI)
+#error "Define at most one of TT_LINK_BLE and TT_LINK_WIFI"
+#endif
 
-#if __has_include("secrets.h")
-#include "secrets.h"   // defines WIFI_SSID and WIFI_PASSWORD; git-ignored
-#endif
-#ifndef WIFI_SSID
-#define WIFI_SSID ""
-#define WIFI_PASSWORD ""
-#endif
+#if defined(TT_LINK_BLE)
+#include "link_ble.h"
+namespace TT { using Link = BleLink; }
+
+#elif defined(TT_LINK_WIFI)
+#include "link_wifi.h"
+namespace TT { using Link = WifiLink; }
+
+#else
+#include "link_wifi.h"
+#include "link_ble.h"
+#define TT_LINK_DUAL 1
 
 namespace TT {
-constexpr uint32_t STA_TIMEOUT_MS = 10000;
-
 class Link {
 public:
     bool begin() {
-        uint8_t mac[6];
-        WiFi.macAddress(mac);
-        snprintf(apName_, sizeof(apName_), "%s%02X%02X", AP_PREFIX, mac[4], mac[5]);
-
-        if (WIFI_SSID[0] != '\0' && joinNetwork()) {
-            station_ = true;
-        } else {
-            WiFi.disconnect(true);
-            WiFi.mode(WIFI_AP);
-            if (!WiFi.softAP(apName_, AP_PASSWORD)) return false;
-            station_ = false;
-        }
-        WiFi.setSleep(false);  // power save adds tens of ms of latency
-        return udp_.begin(UDP_PORT) == 1;
+        // Wi-Fi power save must stay on while Bluetooth runs (coexistence). It
+        // only delays PC -> board messages; board -> PC sends go out at once.
+        if (!wifi_.begin(false)) return false;
+        return ble_.begin();
     }
-    bool station() const { return station_; }
-    // Network the board is on, for the OLED and serial log.
-    const char *networkName() const { return station_ ? WIFI_SSID : apName_; }
-    String ipText() const { return station_ ? WiFi.localIP().toString() : WiFi.softAPIP().toString(); }
-    bool wifiUp() const { return station_ ? WiFi.status() == WL_CONNECTED : true; }
-    bool hasPeer(uint32_t now) const { return peerSet_ && now - lastHeardMs_ < PEER_TIMEOUT_MS; }
-    uint32_t sent() const { return sent_; }
+    bool station() const { return wifi_.station(); }
+    // Before a PC connects: both. After: the one in use.
+    const char *kind() const { return useBle() ? "BLE" : wifiActive_ ? "Wi-Fi" : "Wi-Fi+BLE"; }
+    size_t maxPayload() const { return useBle() ? ble_.maxPayload() : wifi_.maxPayload(); }
+    const char *networkName() const { return wifi_.networkName(); }   // BLE name is the same
+    String ipText() const { return wifi_.ipText(); }
+    bool wifiUp() const { return wifi_.wifiUp(); }
+    bool bleConnected() const { return ble_.hasPeer(0); }
+    bool hasPeer(uint32_t now) const { return ble_.hasPeer(now) || wifi_.hasPeer(now); }
+    uint32_t sent() const { return wifi_.sent() + ble_.sent(); }
 
-    // Returns the size of a received packet copied into buf, or 0.
     int poll(uint8_t *buf, int cap, uint32_t now) {
-        const int size = udp_.parsePacket();
-        if (size <= 0) return 0;
-        peer_ = udp_.remoteIP();
-        peerPort_ = udp_.remotePort();
-        peerSet_ = true;
-        lastHeardMs_ = now;
-        return udp_.read(buf, cap);
+        int n = ble_.poll(buf, cap, now);
+        if (n > 0) { lastBleMs_ = now; return n; }
+        n = wifi_.poll(buf, cap, now);
+        return n;
     }
     bool send(const void *data, size_t len, uint32_t now) {
-        if (!hasPeer(now)) return false;
-        udp_.beginPacket(peer_, peerPort_);
-        udp_.write(static_cast<const uint8_t *>(data), len);
-        const bool ok = udp_.endPacket() == 1;
-        if (ok) ++sent_;
-        return ok;
+        wifiActive_ = wifi_.hasPeer(now);
+        if (useBle()) return ble_.send(data, len, now);
+        return wifi_.send(data, len, now);
     }
 
 private:
-    bool joinNetwork() {
-        WiFi.mode(WIFI_STA);
-        WiFi.setAutoReconnect(true);
-        WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-        const uint32_t start = millis();
-        while (WiFi.status() != WL_CONNECTED && millis() - start < STA_TIMEOUT_MS) delay(100);
-        return WiFi.status() == WL_CONNECTED;
+    // BLE when it is connected, unless a Wi-Fi PC spoke more recently.
+    bool useBle() const {
+        if (!ble_.hasPeer(0)) return false;
+        return !wifiActive_ || (int32_t)(lastBleMs_ - wifi_.lastHeard()) >= 0;
     }
 
-    WiFiUDP udp_;
-    IPAddress peer_;
-    uint16_t peerPort_ = 0;
-    bool peerSet_ = false, station_ = false;
-    uint32_t lastHeardMs_ = 0, sent_ = 0;
-    char apName_[24] = {0};
+    WifiLink wifi_;
+    BleLink ble_;
+    uint32_t lastBleMs_ = 0;
+    bool wifiActive_ = false;
 };
 }
+#endif

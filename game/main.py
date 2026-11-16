@@ -187,7 +187,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--input", choices=list(INPUTS), help="skip the menu and use this input")
     ap.add_argument("--level", choices=["easy", "medium", "hard"], default="easy")
-    ap.add_argument("--board", default="auto", help="board IP, or auto")
+    ap.add_argument("--board", default="auto", help="board IP, auto, or ble / ble:TTPaddle-XXXX for Bluetooth")
     ap.add_argument("--hand", choices=["R", "L"], default="R")
     ap.add_argument("--speed", type=float, default=1.0, help="game speed; below 1 slows the ball")
     ap.add_argument("--view", choices=["3d", "top"], default="3d")

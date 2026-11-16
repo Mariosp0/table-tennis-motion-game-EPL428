@@ -145,7 +145,9 @@ static const char *className(int c) {
 
 static void drawScreen(uint32_t now) {
     char l[5][24];
-    const char *linkTxt = radio.hasPeer(now) ? "PC ok" : "no PC";
+    char linkTxt[12];
+    if (radio.hasPeer(now)) snprintf(linkTxt, sizeof(linkTxt), "%s ok", radio.kind());
+    else snprintf(linkTxt, sizeof(linkTxt), "no PC");
     switch (mode) {
     case MODE_RECORD:
         snprintf(l[0], 24, "REC  S%u  set %u", recPerson, recSet);
@@ -182,16 +184,26 @@ void setup() {
     Lab3::initDisplay();
     imuReady = Lab3::initIMU();
     if (!imuReady) { Lab3::drawError("IMU ERROR", "check board"); for (;;) delay(1000); }
-    Lab3::clearDisplay(); Lab3::textLine(0, "Starting Wi-Fi..."); Lab3::sendDisplay();
-    if (!radio.begin()) { Lab3::drawError("WIFI ERROR", "softAP failed"); for (;;) delay(1000); }
+    {
+        char line[24];
+        snprintf(line, sizeof(line), "Starting %s...", radio.kind());
+        Lab3::clearDisplay(); Lab3::textLine(0, line); Lab3::sendDisplay();
+    }
+    if (!radio.begin()) { Lab3::drawError("LINK ERROR", radio.kind()); for (;;) delay(1000); }
     modelReady = classifier.begin();
-    Serial.printf("Wi-Fi %s %s, IP %s, UDP %u, model %s\n",
+    Serial.printf("%s %s %s, %s, model %s\n", radio.kind(),
                   radio.station() ? "joined" : "hosting", radio.networkName(),
-                  radio.ipText().c_str(), UDP_PORT, modelReady ? "loaded" : "none");
+                  radio.ipText().c_str(), modelReady ? "loaded" : "none");
     {
         char line[24];
         Lab3::clearDisplay();
+#if defined(TT_LINK_BLE)
+        Lab3::textLine(0, "Bluetooth ready");
+#elif defined(TT_LINK_DUAL)
+        Lab3::textLine(0, radio.station() ? "Joined Wi-Fi + BT" : "Hosting Wi-Fi + BT");
+#else
         Lab3::textLine(0, radio.station() ? "Joined Wi-Fi" : "Hosting Wi-Fi");
+#endif
         snprintf(line, sizeof(line), "%s", radio.networkName()); Lab3::textLine(1, line);
         snprintf(line, sizeof(line), "%s", radio.ipText().c_str()); Lab3::textLine(2, line);
         Lab3::sendDisplay();
@@ -225,7 +237,10 @@ void loop() {
         r.gx = toFixed(ts.s.gx, GYRO_LSB_PER_DPS);
         r.gy = toFixed(ts.s.gy, GYRO_LSB_PER_DPS);
         r.gz = toFixed(ts.s.gz, GYRO_LSB_PER_DPS);
-        if (rawPkt.count == RAW_PER_PACKET) {
+        // Send at RAW_PER_PACKET, or earlier if one more sample would not fit the
+        // link (a BLE notification before the PC has raised the MTU).
+        if (rawPkt.count == RAW_PER_PACKET ||
+            8 + sizeof(RawSample) * (rawPkt.count + 1) > radio.maxPayload()) {
             if (radio.send(&rawPkt, 8 + sizeof(RawSample) * rawPkt.count, millis())) ++rawPackets;
             rawPkt.count = 0;
         }
@@ -244,9 +259,14 @@ void loop() {
     static uint32_t lastDiag = 0, lastDiagIndex = 0;
     if (now - lastDiag >= 2000) {
         const uint32_t idx = sampler.sampleIndex();
-        Serial.printf("[diag] %s %s ip=%s up=%d ch=%d rssi=%d | %lu Hz fails=%lu drops=%lu | peer=%d sent=%lu\n",
-                      radio.station() ? "joined" : "hosting", radio.networkName(), radio.ipText().c_str(),
-                      (int)radio.wifiUp(), (int)WiFi.channel(), radio.station() ? (int)WiFi.RSSI() : 0,
+#ifdef TT_LINK_BLE
+        const int ch = 0, rssi = 0;
+#else
+        const int ch = WiFi.channel(), rssi = radio.station() ? WiFi.RSSI() : 0;
+#endif
+        Serial.printf("[diag] %s %s %s ip=%s up=%d ch=%d rssi=%d | %lu Hz fails=%lu drops=%lu | peer=%d sent=%lu\n",
+                      radio.kind(), radio.station() ? "joined" : "hosting", radio.networkName(),
+                      radio.ipText().c_str(), (int)radio.wifiUp(), ch, rssi,
                       (unsigned long)((idx - lastDiagIndex) * 1000UL / (now - lastDiag ? now - lastDiag : 1)),
                       (unsigned long)sampler.readFailures(), (unsigned long)sampler.queueDrops(),
                       (int)radio.hasPeer(now), (unsigned long)radio.sent());

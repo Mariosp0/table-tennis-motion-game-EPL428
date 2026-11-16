@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import pygame
 
 from common import protocol as P
-from common.board_link import BoardLink
+from common.board_link import BoardLink, open_board
 
 AUTO_CLASS = -1          # "pick forehand or backhand from the ball's side"
 
@@ -86,7 +86,7 @@ class BoardInput:
 
     def __init__(self, board_ip: str = "auto") -> None:
         from .motion import MotionTracker
-        self.link = BoardLink(board_ip, mode=P.MODE_PLAY).start()
+        self.link = open_board(board_ip, mode=P.MODE_PLAY).start()
         self.motion = MotionTracker()
         self._last_score: tuple | None = None
         self._pc_swings: list = []        # (features, time detected)

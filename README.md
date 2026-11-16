@@ -51,6 +51,21 @@ that network is not found, the board hosts its own `TTPaddle-XXXX` (password
 `pingpong428`) for the PC to join. The PC finds the board automatically, and
 the OLED shows the network and IP after power-on.
 
+**Wi-Fi or Bluetooth.** The default firmware runs both at once, under the same
+`TTPaddle-XXXX` name; the board answers on whichever link the PC talks on.
+Commands use Wi-Fi by default; add `--board ble` (or `--board ble:TTPaddle-XXXX`
+to pick one board) for Bluetooth. No pairing in Windows settings is needed.
+Messages are the same on both links.
+
+```
+python -m game.main --input board               # over Wi-Fi
+python -m game.main --input board --board ble   # over Bluetooth
+```
+
+With both radios on, Wi-Fi power save must stay on, which delays PC -> board
+messages (hello, score) but not the board's samples and swings. For a single
+link, flash `pio run -e t-beams3-supreme-wifi -t upload` or `-e t-beams3-supreme-ble`.
+
 **Step 1: record data.** Power the board from its battery, then:
 
 ```

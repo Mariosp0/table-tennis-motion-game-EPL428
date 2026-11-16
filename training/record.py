@@ -28,7 +28,7 @@ import numpy as np
 
 from common import protocol as P
 from common import windowing as W
-from common.board_link import BoardLink
+from common.board_link import BoardLink, open_board
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW_DIR = ROOT / "data" / "raw"
@@ -119,7 +119,7 @@ def run_check(link: BoardLink, seconds: int) -> int:
     acc_clip, gyr_clip = W.clipped(raw) if len(raw) else (0, 0)
     loss_pct = 100.0 * lost / total if total else 100.0
     st = link.status
-    print(f"Samples received : {len(samples)}  (lost over Wi-Fi: {lost}, {loss_pct:.2f}%)")
+    print(f"Samples received : {len(samples)}  (lost on the link: {lost}, {loss_pct:.2f}%)")
     print(f"Board sample rate: {rate:.1f} Hz (target 200)")
     if st:
         print(f"Board counters   : read failures {st.read_failures}, queue drops {st.queue_drops}, battery {st.battery}%")
@@ -226,7 +226,7 @@ def _record_none(link: BoardLink, seconds: int) -> list:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--board", default="auto", help="board IP, or auto (127.0.0.1 for tools/fake_board.py)")
+    ap.add_argument("--board", default="auto", help="board IP, auto (127.0.0.1 for tools/fake_board.py), or ble for Bluetooth")
     ap.add_argument("--port", type=int, default=P.UDP_PORT)
     ap.add_argument("--check", type=int, metavar="SECONDS", help="link check instead of a session")
     ap.add_argument("--session", type=int, help="session number 1..5, one per day")
@@ -243,7 +243,7 @@ def main() -> int:
     if args.check is None and not (args.session and 1 <= args.session <= 99):
         ap.error("give --check SECONDS or --session N")
 
-    link = BoardLink(args.board, args.port, mode=P.MODE_RECORD).start()
+    link = open_board(args.board, args.port, mode=P.MODE_RECORD).start()
     try:
         print("Looking for the board..." if args.board == "auto" else f"Waiting for the board at {args.board}...")
         if not link.wait_connected(30):

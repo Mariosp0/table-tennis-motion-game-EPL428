@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from common import protocol as P
-from common.board_link import BoardLink
+from common.board_link import BoardLink, open_board
 from training.record import beep, say, write_csv
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,10 +71,10 @@ def record_step(link: BoardLink, seconds: float, cues_at: list) -> tuple[list, s
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--board", default="auto")
+    ap.add_argument("--board", default="auto", help="board IP, auto, or ble")
     ap.add_argument("--only", help="record just this step")
     args = ap.parse_args()
-    link = BoardLink(args.board, mode=P.MODE_RECORD).start()
+    link = open_board(args.board, mode=P.MODE_RECORD).start()
     try:
         print("Looking for the board...")
         if not link.wait_connected(30):
