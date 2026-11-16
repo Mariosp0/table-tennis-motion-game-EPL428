@@ -87,10 +87,53 @@ add `--board 127.0.0.1` to the commands above.
 **Play the game.**
 
 ```
-python -m game.main                      # menu: opponent (1/2/3), input (K/B/D), Enter
+python -m game.main --board ble          # menu: B board, C calibrate, rival (Left/Right), Enter
+python -m game.main                      # menu: rival (Left/Right), input (K/B/D), C calibrate, Enter
 python -m game.main --input board        # play with the board (switches it to Play mode)
 python -m game.main --input demo         # watch the auto player
+python -m game.main --level easy         # a plain easy/medium/hard bot, no rating
 ```
+
+**Rivals and skill.** You play a ladder of eight rival bots (`game/career.py`),
+each with its own look and style, from Pip (gentle drives) to Nova (the
+champion). Beat a rival to unlock the next. Every match moves your skill
+rating, Elo style; progress is saved in `data/profile.json` (git-ignored).
+
+**Presentation.** A real-time 3D renderer (OpenGL 3.3 through moderngl,
+`game/gl3d/`) with a shadowed key light, a hall with tiered stands and a
+crowd that cheers on points. The default camera sits above and behind your own
+player, who is drawn slightly see-through so the ball is never hidden; V
+cycles to a close first-person view and a top-down view. Rallies of 5+ shots
+and smash winners get a slow-motion replay from a side camera (any key or
+swing skips it). Without OpenGL the game falls back to the 2D renderer
+(`--renderer 2d` forces it).
+
+**Animation.** Both players are full skeletons animated by `game/anim.py`:
+athletic ready stance, side-shuffle footwork, split step, backswing, contact
+in front of the body and follow-through for 13 stroke types (drives, loops,
+chops, pushes, blocks, smash, lob, serve with a toss), arms by two-bone IK
+that never pass through the body, head tracking the ball, and reactions after
+points. `game/choreo.py` feeds the match state to the animators each frame.
+
+**Your swing decides the shot (calibrated board).** Press C in the menu once
+to calibrate: hold the ready pose still with the red face towards the screen,
+then push the paddle straight at the screen. From then on the board's motion
+is tracked in the world frame (`game/motion.py`: orientation, velocity and
+swing path at 200 Hz, `PaddleState`) and the on-screen paddle follows yours.
+At contact the real paddle's velocity and face go through a rubber-contact
+model (`game/strike.py`): the ball leaves the way you sent it, brushing up
+gives topspin, cutting down gives backspin, a sideways brush gives sidespin, a
+fast downward swing at a high ball smashes, and holding the paddle still
+blocks. Swinging early or late is punished by the physics itself (the paddle
+is slowing down or still coming back). A small assist pulls only near misses
+onto the table. Position is not tracked (one sensor cannot), so your feet move
+for you, to the forehand or backhand side depending on which face you show.
+The calibration is saved in `data/paddle_calib.json` (git-ignored).
+
+**Ball physics.** `game/physics.py` models drag, the Magnus effect of topspin,
+backspin and sidespin, and spin-dependent bounces (topspin kicks forward and
+low, backspin checks and sits up). The bots read the spin you put on the ball
+and pick strokes to cope with it, and make more errors against heavy spin.
 
 **With the board.** The board decides *which* stroke, *when* and *how hard*;
 the game moves your feet to the ball (A/D or the arrows override). A motion

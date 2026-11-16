@@ -26,3 +26,7 @@ data/checks/
 
 # Wi-Fi credentials for the board
 firmware/src/secrets.h
+
+# Per-player game state: skill rating / rivals, live-paddle calibration
+data/profile.json
+data/paddle_calib.json

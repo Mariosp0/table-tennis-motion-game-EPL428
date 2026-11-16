@@ -129,8 +129,7 @@ class BoardInput:
                 if pkt.cls != P.NO_MODEL:
                     cls, conf = pkt.cls, pkt.confidence
             self._pc_swings.remove((f, t_det))
-            out.append(SwingEvent(f.pc_onset, cls, conf, f.power, "board", turn_deg=f.turn_deg,
-                                  soft=f.soft, effort=f"{f.peak_lin_g:.1f} g, {f.peak_dps:.0f} dps"))
+            out.append(self._event(f, cls, conf))
         # Without the raw stream (old firmware), fall back to the board's own messages.
         for onset, pkt, t_rx in list(self._board_swings):
             if not self.raw_seen or now - t_rx > 0.5:
@@ -141,7 +140,34 @@ class BoardInput:
                     out.append(SwingEvent(onset, cls, conf, pkt.power, "board"))
         return out
 
+    @staticmethod
+    def _event(f, cls: int, conf: float) -> SwingEvent:
+        return SwingEvent(f.pc_onset, cls, conf, f.power, "board", turn_deg=f.turn_deg,
+                          soft=f.soft, effort=f"{f.peak_lin_g:.1f} g, {f.peak_dps:.0f} dps")
 
+    def paddle_dirs(self):
+        """Live paddle (face normal, handle axis) in the world frame, or None until calibrated."""
+        return self.motion.paddle_dirs()
+
+    def paddle_state(self, at: float | None = None):
+        """The real paddle's full state (velocity, face, path) at game time `at`, predicted a
+        little ahead when the newest samples are older; None until calibrated."""
+        state = getattr(self.motion, "state", None)
+        return state(self.link.board_to_pc, at) if state else None
+
+    def calibrated(self) -> bool:
+        return self.motion.calibrated()
+
+    def early_swing(self, now: float) -> SwingEvent | None:
+        """The swing in progress, from the samples so far (see MotionTracker.early).
+        A stroke not yet recognised with confidence is played as a drive on the
+        ball's side, so the hit never waits for the full report."""
+        f = self.motion.early(self.link.board_to_pc)
+        if f is None:
+            return None
+        if f.cls is not None and f.confidence >= 0.60:
+            return self._event(f, f.cls, f.confidence)
+        return self._event(f, AUTO_CLASS, 1.0)
 
     def status(self) -> str:
         if self.link.connected():

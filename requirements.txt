@@ -3,3 +3,4 @@ matplotlib>=3.8
 platformio>=6.1
 pygame>=2.5
 bleak>=0.22
+moderngl>=5.12
