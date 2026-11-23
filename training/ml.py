@@ -166,6 +166,61 @@ def fit_forest(X_tr, y_tr, seed: int = SEED):
     return rf
 
 
+def fit_mlp(X_tr, y_tr, seed: int = SEED):
+    """MLP on the same 48 hand-made features (as in the lecture's motion example):
+    standardised features, one hidden layer of 64 ReLU units, Adam, early stopping."""
+    from sklearn.neural_network import MLPClassifier
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    mlp = make_pipeline(StandardScaler(), MLPClassifier(hidden_layer_sizes=(64,), max_iter=2000,
+                                                        early_stopping=True, n_iter_no_change=30,
+                                                        random_state=seed))
+    mlp.fit(features(X_tr), y_tr)
+    return mlp
+
+
+def fit_dtw_knn(X_tr, y_tr, k: int = 1):
+    """k-nearest neighbours with dynamic time warping (Lecture 15): compares whole
+    swings, letting one stretch in time against the other. Strong, but it stores
+    every training window and compares a new swing with all of them."""
+    from tslearn.neighbors import KNeighborsTimeSeriesClassifier
+    knn = KNeighborsTimeSeriesClassifier(n_neighbors=k, metric="dtw",
+                                         metric_params={"sakoe_chiba_radius": 5}, n_jobs=-1)
+    knn.fit(X_tr, y_tr)
+    return knn
+
+
+def stroke_features(X: np.ndarray) -> np.ndarray:
+    """The game's own features (game/stroke_id.py: rotation axis, grip, rotation size,
+    peak force), computed on the model windows brought back to sensor units and 200 Hz."""
+    from game.stroke_id import features as sid_features
+    from common import windowing as W
+    scale = np.array([W.ACC_SCALE] * 3 + [W.GYRO_SCALE] * 3)
+    out = []
+    for w in X:
+        raw = np.repeat(w * scale, 2, axis=0)              # 100 samples, onset at 40
+        f = sid_features([tuple(r) for r in raw], (0.0, 0.0, 0.0), W.PRE_SAMPLES)
+        out.append(f if f is not None else [0.0] * 8)
+    return np.array(out)
+
+
+def fit_stroke_knn(X_tr, y_tr):
+    """The game's current stroke recogniser (game/stroke_id.py): k-NN, k = 3, distance
+    weighted, on its 8 swing features. The 'before' in the before/after comparison."""
+    from sklearn.neighbors import KNeighborsClassifier
+    knn = KNeighborsClassifier(n_neighbors=3, weights="distance")
+    knn.fit(stroke_features(X_tr), y_tr)
+    return knn
+
+
+def macro_f1(y_true, y_pred) -> float:
+    """Mean F1 over the classes present: every class counts equally, so the larger
+    'None' class cannot hide weak strokes."""
+    from sklearn.metrics import f1_score
+    labels = np.unique(np.concatenate([np.asarray(y_true), np.asarray(y_pred)]))
+    return float(f1_score(y_true, y_pred, labels=labels, average="macro", zero_division=0))
+
+
 def majority(y_tr) -> int:
     return int(np.bincount(y_tr, minlength=N_CLASSES).argmax())
 

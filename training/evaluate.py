@@ -6,8 +6,15 @@ Folds: leave-one-session-out once there are 2+ sessions (the plan); with a singl
 session, leave-one-set-out (each of the 5 recording sets is held out once), which
 tests on minutes of recording the model never saw, but not on a new day.
 
-Baselines: always the most common class, and a random forest (100 trees) on 48
-hand-made features (training/ml.py).
+Models compared (training/ml.py), each with accuracy and macro-F1 (every class
+counts equally, so the larger "None" class cannot hide weak strokes):
+- the CNN that runs on the board,
+- k-NN with dynamic time warping (Lecture 15): a strong accuracy reference, but it
+  stores every training window and compares each new swing with all of them,
+- an MLP and a random forest on 48 hand-made features (8 statistics per channel),
+- k-NN on the game's own swing features (game/stroke_id.py): the method the game
+  used before the CNN, the "before" of the comparison,
+- always the most common class.
 """
 from __future__ import annotations
 
@@ -15,8 +22,12 @@ import argparse
 import json
 import sys
 import time
+import warnings
 
 import numpy as np
+
+# tslearn still uses a scikit-learn argument name that is being renamed; harmless.
+warnings.filterwarnings("ignore", message=".*force_all_finite.*")
 
 from common import windowing as W
 from . import ml
@@ -101,33 +112,76 @@ def plot_confusion(cm: np.ndarray, title: str, path) -> None:
     plt.close(fig)
 
 
-def plot_per_fold(names, accs: dict, kind: str, path) -> None:
-    """Plot 5: accuracy per held-out fold for the CNN and the baselines."""
+def plot_models(results: dict, kind: str, path) -> None:
+    """Plot 5: mean accuracy and macro-F1 per model over the held-out folds (bars),
+    with each fold as a dot."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    fig, ax = plt.subplots(figsize=(9, 4.2))
-    width = 0.27
-    for k, (label, vals) in enumerate(accs.items()):
-        xs = np.arange(len(names)) + (k - 1) * width
-        bars = ax.bar(xs, np.array(vals) * 100, width, label=f"{label} (mean {np.mean(vals) * 100:.1f}%)")
-        for b, v in zip(bars, vals):
-            ax.text(b.get_x() + b.get_width() / 2, v * 100 + 1, f"{v * 100:.0f}", ha="center", fontsize=7)
-    ax.axhline(85, color="r", ls="--", lw=0.8, label="target 85%")
-    ax.set_xticks(range(len(names)), names)
-    ax.set_ylim(0, 108)
-    ax.set_ylabel("accuracy (%)")
-    ax.set_title(f"Plot 5 - accuracy per held-out {kind}")
-    ax.legend(fontsize=8, loc="lower right")
+    names = list(results)
+    fig, ax = plt.subplots(figsize=(11, 4.6))
+    xs = np.arange(len(names))
+    for off, key, col, lab in ((-0.2, "acc", "#5b8def", "accuracy"), (0.2, "f1", "#f2a541", "macro-F1")):
+        means = [np.mean(results[n][key]) * 100 for n in names]
+        bars = ax.bar(xs + off, means, 0.38, color=col, label=lab)
+        for b, m in zip(bars, means):
+            ax.text(b.get_x() + b.get_width() / 2, m + 1.2, f"{m:.1f}", ha="center", fontsize=8)
+        for i, n in enumerate(names):
+            ax.scatter(np.full(len(results[n][key]), xs[i] + off), np.array(results[n][key]) * 100,
+                       s=9, color="k", zorder=3)
+    ax.axhline(85, color="r", ls="--", lw=0.8, label="target 85% accuracy")
+    ax.set_xticks(xs, [n.replace(" (", "\n(") for n in names], fontsize=8)
+    ax.set_ylim(0, 109)
+    ax.set_ylabel("%")
+    ax.set_title(f"Plot 5 - CNN against the baselines, leave-one-{kind}-out (dots = folds)")
+    ax.legend(fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=3)
     fig.tight_layout()
     fig.savefig(path, dpi=110)
     plt.close(fig)
 
 
+# name -> (fit(X_tr, y_tr) -> predict function, stored values in the model)
+def _models():
+    def cnn(X, y):
+        m, _ = ml.fit_cnn(X, y)
+        return (lambda Xt: m.predict(Xt, verbose=0).argmax(1)), int(m.count_params())
+
+    def forest(X, y):
+        rf = ml.fit_forest(X, y)
+        nodes = sum(t.tree_.node_count for t in rf.estimators_)
+        return (lambda Xt: rf.predict(ml.features(Xt))), int(nodes * 3)
+
+    def mlp(X, y):
+        m = ml.fit_mlp(X, y)
+        net = m[-1]
+        n = sum(w.size for w in net.coefs_) + sum(b.size for b in net.intercepts_)
+        return (lambda Xt: m.predict(ml.features(Xt))), int(n)
+
+    def dtw(X, y):
+        m = ml.fit_dtw_knn(X, y)
+        return (lambda Xt: m.predict(Xt)), int(X.size)
+
+    def stroke_knn(X, y):
+        m = ml.fit_stroke_knn(X, y)
+        return (lambda Xt: m.predict(ml.stroke_features(Xt))), int(len(y) * 8)
+
+    def majority(X, y):
+        c = ml.majority(y)
+        return (lambda Xt: np.full(len(Xt), c)), 1
+
+    return {
+        "CNN (on the board)": cnn,
+        "k-NN + DTW": dtw,
+        "MLP (48 features)": mlp,
+        "Random forest (48 features)": forest,
+        "k-NN on swing features (game, before)": stroke_knn,
+        "Majority class": majority,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--epochs", type=int, default=60)
-    args = ap.parse_args()
+    ap.parse_args()
     d = ml.load()
     ml.RESULTS.mkdir(exist_ok=True)
     X, y = d["X"], d["y"]
@@ -137,49 +191,57 @@ def main() -> int:
 
     kind, fold_list = ml.folds(d)
     print(f"evaluation: leave-one-{kind}-out, {len(fold_list)} folds")
-    accs = {"CNN": [], "Random forest": [], "Majority class": []}
-    cm_cnn = np.zeros((ml.N_CLASSES, ml.N_CLASSES), dtype=np.int64)
-    cm_rf = cm_cnn.copy()
+    models = _models()
+    res = {n: {"acc": [], "f1": [], "ms": [], "stored": 0} for n in models}
+    cms = {n: np.zeros((ml.N_CLASSES, ml.N_CLASSES), dtype=np.int64) for n in models}
     names = []
     t0 = time.time()
-    for name, tr, te in fold_list:
-        names.append(name)
-        model, _ = ml.fit_cnn(X[tr], y[tr], epochs=args.epochs)
-        p_cnn = model.predict(X[te], verbose=0).argmax(1)
-        rf = ml.fit_forest(X[tr], y[tr])
-        p_rf = rf.predict(ml.features(X[te]))
-        maj = ml.majority(y[tr])
-        a_cnn = float((p_cnn == y[te]).mean())
-        a_rf = float((p_rf == y[te]).mean())
-        a_maj = float((y[te] == maj).mean())
-        accs["CNN"].append(a_cnn)
-        accs["Random forest"].append(a_rf)
-        accs["Majority class"].append(a_maj)
-        cm_cnn += ml.confusion(y[te], p_cnn)
-        cm_rf += ml.confusion(y[te], p_rf)
-        print(f"  held out {name:7s} ({len(te):3d} windows): CNN {a_cnn * 100:5.1f}%  "
-              f"forest {a_rf * 100:5.1f}%  majority {a_maj * 100:5.1f}%")
-    print(f"done in {time.time() - t0:.0f} s")
-    overall = {k: float(np.trace(c) / c.sum()) for k, c in (("CNN", cm_cnn), ("Random forest", cm_rf))}
-    plot_confusion(cm_cnn, f"Plot 4 - CNN confusion matrix, leave-one-{kind}-out, all folds "
-                           f"({overall['CNN'] * 100:.1f}% correct)", ml.RESULTS / "4_confusion_cv.png")
-    plot_per_fold(names, accs, kind, ml.RESULTS / "5_per_fold.png")
+    for fname, tr, te in fold_list:
+        names.append(fname)
+        line = [f"  held out {fname:7s} ({len(te):3d}):"]
+        for n, fit in models.items():
+            predict, stored = fit(X[tr], y[tr])
+            ts = time.perf_counter()
+            p = np.asarray(predict(X[te]))
+            ms = (time.perf_counter() - ts) * 1000 / len(te)
+            res[n]["acc"].append(float((p == y[te]).mean()))
+            res[n]["f1"].append(ml.macro_f1(y[te], p))
+            res[n]["ms"].append(ms)
+            res[n]["stored"] = stored
+            cms[n] += ml.confusion(y[te], p)
+            line.append(f"{n.split(' ')[0]} {res[n]['acc'][-1] * 100:.0f}%")
+        print("  ".join(line))
+    print(f"done in {time.time() - t0:.0f} s\n")
 
-    per_class = {ml.CLASS_NAMES[c]: float(cm_cnn[c, c] / max(1, cm_cnn[c].sum())) for c in range(ml.N_CLASSES)}
+    cnn = "CNN (on the board)"
+    pooled = {n: float(np.trace(c) / c.sum()) for n, c in cms.items()}
+    plot_confusion(cms[cnn], f"Plot 4 - CNN confusion matrix, leave-one-{kind}-out, all folds "
+                             f"({pooled[cnn] * 100:.1f}% correct)", ml.RESULTS / "4_confusion_cv.png")
+    plot_models(res, kind, ml.RESULTS / "5_models.png")
+    old5 = ml.RESULTS / "5_per_fold.png"
+    if old5.exists():
+        old5.unlink()
+
+    print(f"{'model':40s} {'accuracy':>9s} {'macro-F1':>9s} {'ms/window (PC)':>15s} {'values stored':>14s}")
+    for n, r in res.items():
+        print(f"{n:40s} {np.mean(r['acc']) * 100:8.1f}% {np.mean(r['f1']) * 100:8.1f}% "
+              f"{np.mean(r['ms']):15.3f} {r['stored']:14,d}")
+    per_class = {ml.CLASS_NAMES[c]: float(cms[cnn][c, c] / max(1, cms[cnn][c].sum())) for c in range(ml.N_CLASSES)}
+    print("\nCNN recall per class: " + ", ".join(f"{k} {v * 100:.0f}%" for k, v in per_class.items()))
+
     metrics_path = ml.RESULTS / "metrics.json"
     metrics = json.loads(metrics_path.read_text()) if metrics_path.exists() else {}
     metrics["cross_validation"] = {
         "kind": f"leave-one-{kind}-out", "folds": names, "windows": int(len(y)),
         "sessions": [int(s) for s in np.unique(d["session"])],
-        "accuracy_per_fold": accs,
-        "accuracy_mean": {k: float(np.mean(v)) for k, v in accs.items()},
-        "accuracy_pooled": overall,
+        "models": {n: {"accuracy_per_fold": r["acc"], "macro_f1_per_fold": r["f1"],
+                       "accuracy_mean": float(np.mean(r["acc"])), "macro_f1_mean": float(np.mean(r["f1"])),
+                       "accuracy_pooled": pooled[n], "ms_per_window_pc": float(np.mean(r["ms"])),
+                       "values_stored": r["stored"], "confusion": cms[n].tolist()}
+                   for n, r in res.items()},
         "cnn_recall_per_class": per_class,
-        "cnn_confusion": cm_cnn.tolist(),
     }
     metrics_path.write_text(json.dumps(metrics, indent=2))
-    print("\nmean accuracy: " + ", ".join(f"{k} {np.mean(v) * 100:.1f}%" for k, v in accs.items()))
-    print("CNN recall per class: " + ", ".join(f"{k} {v * 100:.0f}%" for k, v in per_class.items()))
     print(f"plots 1, 2, 4, 5 and metrics.json in {ml.RESULTS.relative_to(ml.ROOT)}")
     return 0
 

@@ -4,3 +4,7 @@ platformio>=6.1
 pygame>=2.5
 bleak>=0.22
 moderngl>=5.12
+tensorflow==2.20.0
+scikit-learn>=1.7
+tslearn>=0.6.3
+pyserial>=3.5

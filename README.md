@@ -11,11 +11,17 @@ EPL428 project. The full plan is in [report/Project Plan.docx](report/Project%20
 
 | Metric | Target | Measured |
 |---|---|---|
-| Accuracy, unseen session | ≥ 85% | – |
+| Accuracy, unseen session | ≥ 85% | – (one session so far; unseen *set* of the same day: 94.8%, macro-F1 93.1%) |
+| Accuracy lost to 8-bit quantization | ≤ 2 points | 0 points |
+| Board and PC agree on the same windows | ≥ 98% | 99% (100 windows) |
 | Live-test accuracy on the board | – | – |
-| Model size | < 20 KB | – |
-| Inference time on the board | < 20 ms | – |
+| Model size | < 20 KB | 17.4 KB (7,446 parameters) |
+| Inference time on the board | < 20 ms | 8.9 ms |
 | Onset-to-screen delay | < 400 ms | – |
+
+Measured on session 1 (701 windows). The "unseen session" figure needs a second
+recording day; until then evaluation holds out one of the 5 recording sets of
+the session at a time (see Step 2 below).
 
 ## Strokes (6 classes)
 
@@ -151,12 +157,60 @@ your swing as the ring closes on the ball. Timing aims the shot (early =
 cross-court, late = down the line) and power sets its depth; a cyan marker
 shows where it will land. Keyboard strokes: J forehand drive, F backhand drive,
 U forehand topspin, V backhand slice, Space smash; hold longer for more power.
-V switches between the 3D view and the top-down view; "Assist" movement in the
-menu moves your player automatically. Until the model is on the board, board
+"Assist" movement in the menu moves your player automatically. Until the model is on the board, board
 swings are played as forehand or backhand drives depending on the ball's side,
 with your real timing and power.
 
-_Steps 2 to 5 are filled in as they are built._
+**Step 2: train and evaluate the model.**
+
+```
+python -m training.make_windows        # data/raw -> data/windows.npz
+python -m training.train               # final model -> models/stroke_cnn.keras, plot 3
+python -m training.evaluate            # CNN against the baselines -> plots 1, 2, 4, 5, results/metrics.json
+python -m training.export_tflite       # 8-bit model -> firmware/src/model_data.h, plot 6
+python -m tools.board_check            # board on USB: board vs PC on 100 windows, inference time, plot 7a
+```
+
+The model is the plan's 3-layer 1D CNN (`training/ml.py`): 50 x 6 window in,
+Conv1D 16-32-32 with max pooling, global average pooling, dense 32 with dropout,
+softmax over 6 classes; 7,446 parameters. Adam, batch 32, up to 60 epochs with
+early stopping; augmentation by time shift, amplitude scale, noise and up to
+15 degrees of rotation about the handle axis.
+
+Evaluation is leave-one-session-out once there are 2+ sessions. With a single
+session it is leave-one-set-out: each of the 5 recording sets (separate minutes
+of recording) is held out once. Accuracy and macro-F1 (every class counts
+equally; "None" has about twice as many windows as each stroke) on session 1:
+
+| Model | Accuracy | Macro-F1 | ms per window (PC) | Values stored |
+|---|---|---|---|---|
+| **1D CNN (runs on the board)** | **94.8%** | **93.1%** | 2.3 | 7,446 |
+| k-NN with DTW (Lecture 15) | 94.5% | 92.7% | 134.5 | 166,800 |
+| Random forest, 48 features | 94.2% | 92.2% | 0.3 | 15,030 |
+| MLP, 48 features | 92.4% | 90.2% | 0.03 | 3,526 |
+| k-NN on the game's swing features (before the CNN) | 92.3% | 90.3% | 0.4 | 4,448 |
+| Majority class | 30.8% | 7.8% | – | 1 |
+
+k-NN with DTW is as accurate as the CNN, but it has to keep every training
+window (about 650 KB as floats) and compare each new swing with all of them,
+which does not fit the board. The CNN gets the best accuracy and F1 in 17.4 KB
+and 8.9 ms on the ESP32-S3. Most CNN errors are backhand drives taken for
+smashes (recall 80%; the other classes 96-98%). The "before" row is the k-NN
+the game used until the model existed (`game/stroke_id.py`).
+
+**On the board.** `firmware/src/classifier.h` runs the 8-bit model with
+TensorFlow Lite Micro (pinned local copy, `firmware/lib/TensorFlowLite_ESP32`
+1.0.0). The library's reference convolution took 46 of 48 ms, so
+`firmware/src/fast_conv.h` replaces its inner loop for the model's 1D
+convolutions (bit-exact, same requantization); with `-O2` an inference takes
+8.9 ms. `tools/board_check.py` sends saved windows over USB (`W ...` lines) and
+compares the board's answers with the PC's.
+
+**Limits.** One player only, so accuracy on other people is not measured. The
+gyroscope saturates at 1024 dps (the bundled library's maximum) during the
+fastest part of many swings; classification still works, but the peaks are flat.
+
+_Steps 4 and 5 (live test on the board, report) are filled in as they are built._
 
 ## Game
 
@@ -172,17 +226,21 @@ _Steps 2 to 5 are filled in as they are built._
 | `game/render.py`, `sounds.py` | 3D arena and top-down views, landing and hitting guides, swing animation, HUD, sounds |
 | `game/rally_log.py` | Logs every return to `data/rallies/` for the learned bot |
 
-The board's swing message arrives about 0.3 s after the swing starts. The ball
-waits at your paddle (at most 0.6 s) until the message is in, and the swing is
-judged by its onset time, so the delay never makes a hit late.
+The board's swing message arrives about 0.3 s after the swing starts, so the
+game does not wait for it: it detects the swing itself from the raw stream and
+hits the ball at contact using an early reading of the swing in progress. The
+swing is judged by its onset time, and a forward swing after a backswing counts
+as a new swing, so a backswing is never timed instead of the real swing.
 
 ## Firmware
 
 The BOOT button cycles **Record → Play → Test**. Sampling runs at 200 Hz in its
 own FreeRTOS task, so OLED refreshes and Wi-Fi never delay a sample. The swing
 detector (`firmware/src/swing_detector.h`) and the training windows
-(`common/windowing.py`) use identical rules: rotation above 250 dps for 3
-samples, 0.2 s before and 0.3 s after onset, 300 ms dead time.
+(`common/windowing.py`) use identical rules: rotation above 400 dps for 3
+samples, 0.2 s before and 0.3 s after onset, 300 ms dead time. (The plan's
+250 dps was raised to 400 on the first recording, where ordinary movement
+between strokes reached about 450 dps.)
 
 | UDP message | Direction | Content |
 |---|---|---|
