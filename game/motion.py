@@ -477,10 +477,31 @@ class MotionTracker:
         self._a_prev = (afx, afy, afz)
         self.hist.append((t_ms, q, self.vel_f, self.disp_f, self._a_prev, self._w, still))
 
+    def _start(self, gx: float, gy: float, gz: float, mag: float) -> None:
+        self._capturing = True
+        self._remaining = W.POST_SAMPLES - W.ONSET_COUNT
+        self._emit_in = self.EMIT_AFTER - (W.ONSET_COUNT - 1)
+        self._onset_index = self.ring[-1][0] - (W.ONSET_COUNT - 1)
+        self._above = self._rev = self._refractory = 0
+        self._dir = (gx / mag, gy / mag, gz / mag)
+        self.new_onsets += 1
+
     def _detect(self, gx, gy, gz, board_to_pc) -> SwingFeatures | None:
-        """Same onset rules as the board (common/windowing.py)."""
+        """Same onset rules as the board (common/windowing.py), plus one: rotation the other
+        way (the forward swing after a backswing) starts a new swing at once, even during
+        the capture or the dead time after it. Without this the backswing was timed and
+        the real swing, inside the dead time, was never seen ("too early")."""
         mag = math.sqrt(gx * gx + gy * gy + gz * gz)
         out = None
+        d = getattr(self, "_dir", None)
+        if d is not None and (self._capturing or self._refractory > 0):
+            proj = gx * d[0] + gy * d[1] + gz * d[2]
+            self._rev = self._rev + 1 if proj < -W.ONSET_DPS else 0
+            if self._rev >= W.ONSET_COUNT:
+                # A backswing already reported stays in the list (the match picks the swing
+                # nearest the ideal moment); one too short to have been reported is dropped.
+                self._start(gx, gy, gz, mag)
+                return None
         if self._capturing:
             self._remaining -= 1
             self._emit_in -= 1
@@ -496,12 +517,7 @@ class MotionTracker:
             return None
         self._above = self._above + 1 if mag > W.ONSET_DPS else 0
         if self._above == W.ONSET_COUNT and len(self.ring) >= W.PRE_SAMPLES + W.ONSET_COUNT:
-            self._capturing = True
-            self._remaining = W.POST_SAMPLES - W.ONSET_COUNT
-            self._emit_in = self.EMIT_AFTER - (W.ONSET_COUNT - 1)
-            self._onset_index = self.ring[-1][0] - (W.ONSET_COUNT - 1)
-            self._above = 0
-            self.new_onsets += 1
+            self._start(gx, gy, gz, mag)
         return None
 
     def early(self, board_to_pc) -> SwingFeatures | None:

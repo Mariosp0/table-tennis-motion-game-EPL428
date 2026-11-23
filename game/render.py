@@ -175,12 +175,9 @@ class Renderer:
             self.t = 0.0
             return
         w, h = self.w, self.h
-        self.views = [
-            Camera3D(w, h, (0.0, -4.35, 1.62), (0.0, 1.75, -0.38), 44, "Behind", "third",
-                     follow_eye=0.85, follow_target=0.45, cy=0.40, shoulder=0.62),
+        self.views = [          # first person only: your forearm and paddle
             Camera3D(w, h, (0.0, -2.6, 1.45), (0.0, 1.3, -0.1), 40, "Close", "first",
                      follow_eye=0.55, follow_target=0.275),
-            TopDown(w, h),
         ]
         self.replay_cam = Camera3D(w, h, (3.7, ph.HALF_L - 0.9, 1.25), (0.0, ph.HALF_L, -0.25), 46,
                                    "Replay", "replay")
@@ -755,7 +752,7 @@ class Renderer:
         if keyboard and held_power > 0:
             self._bar(self.w // 2 - 120, self.h - 40, 240, held_power, AMBER)
 
-        help_img = self.f_small.render(f"V camera ({self.view.name})   P pause   Esc menu", True, DIM)
+        help_img = self.f_small.render("P pause   Esc menu", True, DIM)
         hr = help_img.get_rect(topright=(self.w - 30, 22))
         self._card(hr.inflate(24, 14))
         s.blit(help_img, hr)
@@ -909,7 +906,7 @@ class Renderer:
         self._text(s, self.f_mid, "Enter  to play", GREEN if profile.unlocked(sel) else DIM,
                    (cx, rect2.bottom - 36), "center")
         self._text(s, self.f_small, "Swing as the ring closes: early = cross-court, late = down the line, "
-                   "power = depth.   V camera.", DIM, (cx, rect2.bottom + 22), "center")
+                   "power = depth.", DIM, (cx, rect2.bottom + 22), "center")
 
     def calibration(self, cal, dirs, preview: bool = True) -> None:
         """Live-paddle calibration screen, with a big preview of the paddle as the board sees it.

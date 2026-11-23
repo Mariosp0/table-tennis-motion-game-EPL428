@@ -217,7 +217,7 @@ class Renderer3D:
         self.light_vp = self._light_matrix()
 
         # State
-        self.views = [Cam("Behind", "third"), Cam("Close", "first"), Cam("Top", "top")]
+        self.views = [Cam("Close", "first")]       # first person only: your forearm and paddle
         self.replay_cam = Cam("Replay", "replay")
         self.view_index = 0
         self.t = 0.0
@@ -415,7 +415,8 @@ class Renderer3D:
         if kind == "third":
             return (cx * 0.85 - 0.62 * hand, -4.35, 1.62), (cx * 0.45, 1.75, -0.38), 44.0, up, 0.2
         if kind == "first":
-            return ((cx * 0.75 + 0.12 * hand, PLAYER_Y - 0.42, 0.86), (cx * 0.4, ph.HALF_L + 0.5, -0.22), 60.0, up,
+            # Wider lens than a normal eye so your racket stays in view in the ready position.
+            return ((cx * 0.75 + 0.12 * hand, PLAYER_Y - 0.42, 0.90), (cx * 0.4, ph.HALF_L + 0.5, -0.26), 70.0, up,
                     0.3)
         if kind == "top":
             return (0.0, ph.HALF_L - 0.95, 5.6), (0.0, ph.HALF_L - 0.05, 0.0), 42.0, (0.0, 1.0, 0.0), 0.0

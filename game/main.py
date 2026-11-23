@@ -5,9 +5,9 @@
     python -m game.main --input demo         # watch the auto player
 
 You climb a ladder of rival bots (game/career.py); every match moves your skill
-rating. Long rallies and smash winners get a slow-motion replay.
+rating. You see the game first-person: your forearm and paddle.
 
-Keys: A/D or arrows move, V switch camera, P pause, Esc menu. Keyboard strokes:
+Keys: A/D or arrows move, P pause, Esc menu. Keyboard strokes:
 J F U V Space (see the input card); press = swing start, hold for more power.
 Timing aims the shot (early = cross-court, late = down the line), power sets depth.
 """
@@ -24,7 +24,7 @@ from .bots import LEVELS
 from .calibrate import Calibration
 from .career import RIVAL_BY_KEY, RIVALS, Profile
 from .link import AutoInput, BoardInput, Clock, KeyboardInput
-from .match import REPLAY_S, Match, swing_offset
+from .match import Match
 from .rally_log import RallyLog
 from .render import Renderer
 from .sounds import Sounds
@@ -34,25 +34,6 @@ INPUTS = {"keyboard": "Keyboard", "board": "Board", "demo": "Demo"}
 # With the board only the swing's start has to arrive (onset + 50 ms + link), so a
 # missed ball is called sooner than for the keyboard, whose swing ends on key release.
 BOARD_MAX_WAIT_S = 0.40
-REPLAY_SPEED = 0.45      # slow motion
-TRAIL = 18
-
-
-class ReplayFrame:
-    """A recorded match frame dressed up for the renderer (see match.Snap)."""
-
-    def __init__(self, frames: list, i: int, m: Match) -> None:
-        f = frames[i]
-        self.ball, self.body, self.body_v, self.paddle = f.ball, f.body, f.body_v, f.paddle
-        self.swing_anim, self.t = f.swing_anim, f.t
-        self.trail = [(g.ball.x, g.ball.y, g.ball.z) for g in frames[max(0, i - TRAIL):i]]
-        self.hand_sign, self.rival = m.hand_sign, m.rival
-        self.paddle_dir = f.pdir
-        self.skel = f.skel or {}
-        self.state = "rally"
-
-    def swing_offset(self, side: str, now: float):
-        return swing_offset(self.swing_anim, self.hand_sign, side, self.t)
 
 
 class App:
@@ -65,8 +46,6 @@ class App:
         pygame.init()
         pygame.display.set_caption("Table Tennis Motion Game")
         self.renderer = self._make_renderer(args.renderer)
-        if args.view == "top":
-            self.renderer.toggle_view()
         self.sounds = Sounds(enabled=not self.headless and not args.mute)
         self.clock = Clock(virtual=self.headless)
         self.rng = random.Random(args.seed)
@@ -75,7 +54,6 @@ class App:
         self.rival_i = (RIVALS.index(RIVAL_BY_KEY[args.level]) if args.level in RIVAL_BY_KEY
                         else self.profile.next_index())
         self.result = None
-        self.replay: dict | None = None
         self.calib: Calibration | None = None
         self._anim_broken = False
         self.choreo = None
@@ -117,7 +95,7 @@ class App:
             return None
 
     def _animate(self, now: float, dt: float) -> None:
-        if self.choreo is None or self.screen_state == "replay":
+        if self.choreo is None:
             return
         live = None
         if isinstance(self.input, BoardInput) and self.input.calibrated():
@@ -150,7 +128,6 @@ class App:
                   time_scale=self.args.speed, log=log, auto_move=auto)
         m.rival = rival
         self.result = None
-        self.replay = None
         self.choreo = self._make_choreo(m)
         return m
 
@@ -212,8 +189,6 @@ class App:
                 if name != self.input_name:
                     self.input_name = name
                     self._make_input()
-            elif k == pygame.K_v:
-                self.renderer.toggle_view()
             elif k == pygame.K_m:
                 self.assist = not self.assist
             elif k == pygame.K_c and isinstance(self.input, BoardInput):
@@ -230,12 +205,6 @@ class App:
                 self.calib = None
                 self.screen_state = "menu"
             return True
-        if self.screen_state == "replay":
-            if k == pygame.K_ESCAPE:
-                self.screen_state = "menu"
-            else:
-                self._end_replay()
-            return True
         if self.screen_state == "over":
             if k in (pygame.K_RETURN, pygame.K_KP_ENTER):
                 self.match = self._new_match()
@@ -250,32 +219,8 @@ class App:
         if k == pygame.K_p:
             self.paused = not self.paused
             return True
-        if k == pygame.K_v:
-            self.renderer.toggle_view()
-            return True
         self.input.handle(event, now)
         return True
-
-    def _start_replay(self, now: float) -> None:
-        m = self.match
-        frames = list(m.history)
-        if len(frames) < 30:
-            return
-        end_t = frames[-1].t
-        frames = [f for f in frames if f.t >= end_t - REPLAY_S]
-        title = "Smash winner!" if m.last_cls == 5 and m.rally < 5 else f"Rally of {m.rally} shots"
-        self.replay = {"frames": frames, "t": frames[0].t, "title": title}
-        self.screen_state = "replay"
-
-    def _end_replay(self) -> None:
-        self.replay = None
-        self.screen_state = "play"
-
-    def _replay_frame(self):
-        r = self.replay
-        frames = r["frames"]
-        i = next((k for k, f in enumerate(frames) if f.t >= r["t"]), len(frames) - 1)
-        return ReplayFrame(frames, i, self.match), (r["t"] - frames[0].t) / max(1e-6, frames[-1].t - frames[0].t)
 
     def _cheer(self, winner: str) -> None:
         m = self.match
@@ -298,12 +243,6 @@ class App:
             if self.calib.update(dt):
                 self.calib = None
                 self.screen_state = "menu"
-            return
-        if self.screen_state == "replay":
-            self.replay["t"] += dt * REPLAY_SPEED
-            swung = swings or (isinstance(self.input, BoardInput) and self.input.onsets())
-            if swung or self.replay["t"] >= self.replay["frames"][-1].t:
-                self._end_replay()
             return
         if self.screen_state != "play" or self.paused:
             return
@@ -329,11 +268,6 @@ class App:
             if kind == "point":
                 self._cheer(who)
         self.input.send_score(*m.board_score())
-        if m.replay_ready:
-            m.replay_ready = False
-            if not self.headless:
-                self._start_replay(now)
-                return
         if m.state == "over" and m.timer > 1.2:
             self._finish()
             self.screen_state = "over"
@@ -342,10 +276,6 @@ class App:
         m = self.match
         status = self.input.status()
         keyboard = isinstance(self.input, KeyboardInput)
-        if self.screen_state == "replay":
-            frame, progress = self._replay_frame()
-            self.renderer.draw_replay(frame, frame.t, dt * REPLAY_SPEED, progress, self.replay["title"])
-            return
         self.renderer.draw(m, now, dt, status, keyboard, self.input.held_power(now),
                            hud=self.screen_state == "play")
         self.renderer.paddle_live = isinstance(self.input, BoardInput) and self.input.motion.calibrated()
@@ -370,7 +300,6 @@ def main() -> int:
     ap.add_argument("--board", default="auto", help="board IP, auto, or ble / ble:TTPaddle-XXXX for Bluetooth")
     ap.add_argument("--hand", choices=["R", "L"], default="R")
     ap.add_argument("--speed", type=float, default=1.0, help="game speed; below 1 slows the ball")
-    ap.add_argument("--view", choices=["3d", "top"], default="3d")
     ap.add_argument("--renderer", choices=["auto", "3d", "2d"], default="auto",
                     help="3d: OpenGL (default in a window); 2d: the simple renderer (default headless)")
     ap.add_argument("--move", choices=["keys", "assist"], default="keys",

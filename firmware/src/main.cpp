@@ -128,6 +128,51 @@ static void sendStatus(uint32_t now) {
     radio.send(&st, sizeof(st), now);
 }
 
+// ---- USB model test (tools/board_check.py) ---------------------------------
+// "W v0 v1 ... v299\n": a 50 x 6 window as the model sees it (scaled floats,
+// time-major). Reply "P cls confidence inference_us p0 .. p5\n".
+static void handleTestLine(char *s) {
+    if (s[0] == 'T') {                    // per-operator timing of the last inference
+        classifier.printProfile();
+        return;
+    }
+    if (s[0] != 'W') return;
+    static SwingWindow w;
+    char *p = s + 1;
+    int got = 0;
+    for (; got < WINDOW_LEN * CHANNELS; ++got) {
+        char *end;
+        const float v = strtof(p, &end);
+        if (end == p) break;              // fewer numbers than a window: part of the line was lost
+        w.x[got / CHANNELS][got % CHANNELS] = v;
+        p = end;
+    }
+    while (*p == ' ' || *p == '\r') ++p;
+    if (got != WINDOW_LEN * CHANNELS || *p != 0) {
+        Serial.printf("E %d\n", got);     // incomplete or garbled window: the PC resends it
+        return;
+    }
+    const Prediction r = classifier.predict(w);
+    Serial.printf("P %d %.4f %lu", r.cls, r.confidence, (unsigned long)r.inferenceUs);
+    for (int i = 0; i < NUM_CLASSES; ++i) Serial.printf(" %.4f", r.probs[i]);
+    Serial.print("\n");
+}
+
+static void pollSerialTest() {
+    static char line[4096];
+    static size_t n = 0;
+    while (Serial.available()) {
+        const char c = (char)Serial.read();
+        if (c == '\n') {
+            line[n] = 0;
+            handleTestLine(line);
+            n = 0;
+        } else if (n < sizeof(line) - 1) {
+            line[n++] = c;
+        }
+    }
+}
+
 // ---- OLED (5 lines of about 21 characters) ---------------------------------
 static void powerBar(char *out, float power) {
     const int n = static_cast<int>(roundf(power * 12));
@@ -181,6 +226,7 @@ static void drawScreen(uint32_t now) {
 void setup() {
     pinMode(BOOT_PIN, INPUT_PULLUP);
     if (!Lab3::initBoard()) { for (;;) delay(1000); }
+    Serial.setRxBufferSize(4096);   // room for a whole 2.6 KB test window from tools/board_check.py
     Lab3::initDisplay();
     imuReady = Lab3::initIMU();
     if (!imuReady) { Lab3::drawError("IMU ERROR", "check board"); for (;;) delay(1000); }
@@ -191,6 +237,9 @@ void setup() {
     }
     if (!radio.begin()) { Lab3::drawError("LINK ERROR", radio.kind()); for (;;) delay(1000); }
     modelReady = classifier.begin();
+    if (modelReady)
+        Serial.printf("model loaded: %u bytes, arena used %u of %u bytes\n", (unsigned)classifier.modelBytes(),
+                      (unsigned)classifier.arenaUsed(), (unsigned)Classifier::ARENA_BYTES);
     Serial.printf("%s %s %s, %s, model %s\n", radio.kind(),
                   radio.station() ? "joined" : "hosting", radio.networkName(),
                   radio.ipText().c_str(), modelReady ? "loaded" : "none");
@@ -217,6 +266,7 @@ void setup() {
 void loop() {
     const uint32_t now = millis();
     pollButton(now);
+    pollSerialTest();
 
     uint8_t buf[64];
     int len;

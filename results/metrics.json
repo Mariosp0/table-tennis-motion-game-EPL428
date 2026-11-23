@@ -1,0 +1,135 @@
+{
+  "final_model": {
+    "windows": 701,
+    "parameters": 7446,
+    "epochs_run": 36,
+    "best_epoch": 26,
+    "val_accuracy": 0.9607843160629272,
+    "val_loss": 0.19481968879699707
+  },
+  "cross_validation": {
+    "kind": "leave-one-set-out",
+    "folds": [
+      "set 1",
+      "set 2",
+      "set 3",
+      "set 4",
+      "set 5"
+    ],
+    "windows": 701,
+    "sessions": [
+      1
+    ],
+    "accuracy_per_fold": {
+      "CNN": [
+        0.950354609929078,
+        0.9777777777777777,
+        0.9857142857142858,
+        0.9928571428571429,
+        0.8344827586206897
+      ],
+      "Random forest": [
+        0.9574468085106383,
+        0.9481481481481482,
+        0.9928571428571429,
+        0.9785714285714285,
+        0.8344827586206897
+      ],
+      "Majority class": [
+        0.3262411347517731,
+        0.25925925925925924,
+        0.32142857142857145,
+        0.3142857142857143,
+        0.31724137931034485
+      ]
+    },
+    "accuracy_mean": {
+      "CNN": 0.9482373149797947,
+      "Random forest": 0.9423012573416095,
+      "Majority class": 0.30769121180713255
+    },
+    "accuracy_pooled": {
+      "CNN": 0.9472182596291013,
+      "Random forest": 0.9415121255349501
+    },
+    "cnn_recall_per_class": {
+      "None": 0.9768518518518519,
+      "Forehand drive": 0.9696969696969697,
+      "Backhand drive": 0.7959183673469388,
+      "Forehand topspin": 0.9583333333333334,
+      "Backhand slice": 0.967391304347826,
+      "Smash": 0.98
+    },
+    "cnn_confusion": [
+      [
+        211,
+        2,
+        1,
+        0,
+        0,
+        2
+      ],
+      [
+        1,
+        96,
+        0,
+        0,
+        0,
+        2
+      ],
+      [
+        0,
+        0,
+        78,
+        0,
+        1,
+        19
+      ],
+      [
+        2,
+        2,
+        0,
+        92,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        3,
+        0,
+        89,
+        0
+      ],
+      [
+        1,
+        1,
+        0,
+        0,
+        0,
+        98
+      ]
+    ]
+  },
+  "quantization": {
+    "held_out": "set 5",
+    "acc_float32": 0.8344827586206897,
+    "acc_int8": 0.8344827586206897,
+    "points_lost": 0.0,
+    "agreement": 1.0,
+    "bytes_float32": 36052,
+    "bytes_int8": 17856
+  },
+  "board_model": {
+    "bytes": 17848,
+    "acc_on_all_windows_int8": 0.9843081312410842,
+    "header": "firmware\\src\\model_data.h"
+  },
+  "board_check": {
+    "windows": 100,
+    "agreement": 0.99,
+    "board_accuracy": 0.96,
+    "inference_ms_median": 8.856,
+    "inference_ms_max": 8.922
+  }
+}

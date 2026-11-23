@@ -101,11 +101,9 @@ rating, Elo style; progress is saved in `data/profile.json` (git-ignored).
 
 **Presentation.** A real-time 3D renderer (OpenGL 3.3 through moderngl,
 `game/gl3d/`) with a shadowed key light, a hall with tiered stands and a
-crowd that cheers on points. The default camera sits above and behind your own
-player, who is drawn slightly see-through so the ball is never hidden; V
-cycles to a close first-person view and a top-down view. Rallies of 5+ shots
-and smash winners get a slow-motion replay from a side camera (any key or
-swing skips it). Without OpenGL the game falls back to the 2D renderer
+crowd that cheers on points. You play first-person: you see your own forearm
+and racket, which follow your swing (and your real paddle once calibrated).
+Without OpenGL the game falls back to the 2D renderer
 (`--renderer 2d` forces it).
 
 **Animation.** Both players are full skeletons animated by `game/anim.py`:
