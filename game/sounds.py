@@ -60,6 +60,8 @@ class Sounds:
         except Exception:
             self.ok = False
 
-    def play(self, name: str) -> None:
+    def play(self, name: str, volume: float = 1.0) -> None:
         if self.ok and name in self.snd:
-            self.snd[name].play()
+            ch = self.snd[name].play()
+            if ch is not None:
+                ch.set_volume(max(0.0, min(1.0, volume)))

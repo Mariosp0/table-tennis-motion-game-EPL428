@@ -29,7 +29,7 @@ from __future__ import annotations
 import math
 import random
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from common import protocol as P
 from . import physics as ph
@@ -44,6 +44,12 @@ MAX_WAIT_S = 0.60        # longest hold at the paddle while a swing message arri
 EASE_M = 0.06            # while held, the ball eases this far on, onto the racket face
 EASE_TAU_S = 0.05        # ... with this time constant, instead of stopping dead
 MIN_CONFIDENCE = 0.60
+# Stroke context (with the stroke CNN): the model sees only the start of a swing, where a
+# forehand drive and a smash look alike, but the game knows the ball. A smash needs a
+# high ball, and the ball's side favours that wing. A clear swing still wins.
+SMASH_LOW_Z, SMASH_HIGH_Z = 0.25, 0.40   # ball height at contact (m above the table): smash unlikely .. plausible
+SMASH_LOW_WEIGHT = 0.08
+OTHER_WING_WEIGHT = 0.35                 # a backhand on the forehand side (or the reverse)
 WIN_POINTS = 11
 POINT_PAUSE_S = 1.6
 BOT_SERVE_DELAY_S = 1.2
@@ -338,7 +344,24 @@ class Match:
                                  self.paddle_dir))
 
     def _usable(self, s: SwingEvent) -> bool:
+        if s.probs is not None:                  # the stroke CNN: the context decides doubtful cases
+            return True
         return s.cls == AUTO_CLASS or (1 <= s.cls <= 5 and s.confidence >= MIN_CONFIDENCE)
+
+    def stroke_in_context(self, probs, ball_z: float, side: str) -> tuple[int, float]:
+        """The stroke CNN's probabilities (strokes 1..5) weighed with what the game knows:
+        how high the ball is and which side of the body it is on. Returns (class, confidence)."""
+        lo, hi = SMASH_LOW_Z, SMASH_HIGH_Z
+        smash_w = SMASH_LOW_WEIGHT + (1 - SMASH_LOW_WEIGHT) * max(0.0, min(1.0, (ball_z - lo) / (hi - lo)))
+        w = []
+        for k, pr in enumerate(probs, start=1):
+            f = smash_w if k == 5 else 1.0
+            if (k in shots.FOREHAND_STROKES) != (side == "fh"):
+                f *= OTHER_WING_WEIGHT
+            w.append(pr * f)
+        total = sum(w) or 1.0
+        best = max(range(5), key=lambda i: w[i])
+        return best + 1, w[best] / total
 
     def _update_serve(self, now: float) -> None:
         b = self.ball
@@ -366,7 +389,10 @@ class Match:
             for s in self.swings:
                 if not self._usable(s):
                     continue
-                cls = 1 if s.cls == AUTO_CLASS else s.cls
+                if s.probs is not None:          # serve: the more likely of the two forehand drives
+                    cls = 3 if s.probs[2] > s.probs[0] and s.probs[2] > 0.5 else 1
+                else:
+                    cls = 1 if s.cls == AUTO_CLASS else s.cls
                 if cls not in shots.FOREHAND_STROKES:
                     if now - self.hint_time > 2:
                         self.hint_time = now
@@ -416,6 +442,11 @@ class Match:
             if rules and self.state == "rally":
                 if not b.alive or abs(b.x) > 1.8 or b.y < -1.4 or b.y > ph.TABLE_L + 1.4:
                     self._dead_ball(now)
+                    break
+                if b.vz == 0.0 and b.z <= ph.BALL_R + 1e-6:
+                    # Rolling on the table (too slow to bounce): it can't be played any more.
+                    winner = self.hitter if ph.side_of(b.y) == self.receiver else self.receiver
+                    self._point(winner, "Ball died on the table", now)
                     break
                 if ph.contact_ready(b, self.receiver, self.bounces_recv):
                     t_contact = now - dt + (k + 1) * ph.SUBSTEP / self.time_scale
@@ -519,6 +550,9 @@ class Match:
         side = self.player_side(contact.x)
         guessed = s.cls == AUTO_CLASS            # no recognised stroke: drive on the ball's side
         cls = (1 if side == "fh" else 2) if guessed else s.cls
+        if s.probs is not None:
+            cls, conf = self.stroke_in_context(s.probs, contact.z, side)
+            s = replace(s, cls=cls, confidence=conf)
         stretched = abs(p.reach) > STRETCH_M
         aim = self._swing_aim(side, s.turn_deg)
         if self.paddle_dir is not None:

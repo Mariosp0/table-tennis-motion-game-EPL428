@@ -56,6 +56,7 @@ class App:
         self.result = None
         self.calib: Calibration | None = None
         self._anim_broken = False
+        self._last_bounce_sound = -1.0
         self.choreo = None
         self.assist = args.move == "assist"
         self.input_name = INPUTS[args.input] if args.input else "Keyboard"
@@ -225,8 +226,7 @@ class App:
     def _cheer(self, winner: str) -> None:
         m = self.match
         amount = 0.3 + 0.07 * m.rally + (0.2 if winner == "player" else 0.0)
-        self.renderer.cheer(amount)
-        self.sounds.play("cheer_big" if amount >= 0.65 else "cheer")
+        self.renderer.cheer(amount)                # the crowd moves; no crowd sound
 
     def _finish(self) -> None:
         """Match over: update the skill rating (ladder games with a real player only)."""
@@ -264,7 +264,15 @@ class App:
                 m.swing_started(now)
         m.update(now, dt, swings)
         for kind, who, *_ in m.events:
-            self.sounds.play({"bounce": "bounce", "hit": "hit", "point": "point", "over": "over"}.get(kind, ""))
+            if kind == "bounce":
+                # At most one bounce sound per 80 ms, quieter for small bounces (a ball
+                # settling on the table), so it never turns into a rattle.
+                if now - self._last_bounce_sound < 0.08:
+                    continue
+                self._last_bounce_sound = now
+                self.sounds.play("bounce", volume=max(0.15, min(1.0, abs(m.ball.vz) / 2.5)))
+                continue
+            self.sounds.play({"hit": "hit", "point": "point", "over": "over"}.get(kind, ""))
             if kind == "point":
                 self._cheer(who)
         self.input.send_score(*m.board_score())

@@ -28,6 +28,7 @@ class SwingEvent:
     turn_deg: float | None = None     # paddle turn during the swing (board raw stream only)
     soft: bool = False                # too soft to get the ball over
     effort: str = ""                  # e.g. "4.1 g, 810 dps" for the HUD
+    probs: tuple | None = None        # stroke CNN: probabilities of strokes 1..5 (the match adds context)
 
 
 # ---- Keyboard ---------------------------------------------------------------
@@ -116,7 +117,10 @@ class BoardInput:
             self.board_has_model = pkt.cls != P.NO_MODEL
             self._board_swings.append((onset, pkt, now))
         out = []
-        wait = 0.15 if self.board_has_model else 0.0   # only wait for the class when there is a model
+        # The PC's stroke CNN names the stroke at once; only without it is the board's
+        # (later) message worth waiting for.
+        pc_cnn = self.motion.cnn.ok
+        wait = 0.15 if (self.board_has_model and not pc_cnn) else 0.0
         # Pair PC-detected swings (power, direction) with board messages (class).
         for f, t_det in list(self._pc_swings):
             match = next((b for b in self._board_swings if abs(b[0] - f.pc_onset) < self.MATCH_S), None)
@@ -126,7 +130,7 @@ class BoardInput:
             if match is not None:
                 self._board_swings.remove(match)
                 pkt = match[1]
-                if pkt.cls != P.NO_MODEL:
+                if pkt.cls != P.NO_MODEL and not pc_cnn:
                     cls, conf = pkt.cls, pkt.confidence
             self._pc_swings.remove((f, t_det))
             out.append(self._event(f, cls, conf))
@@ -143,7 +147,8 @@ class BoardInput:
     @staticmethod
     def _event(f, cls: int, conf: float) -> SwingEvent:
         return SwingEvent(f.pc_onset, cls, conf, f.power, "board", turn_deg=f.turn_deg,
-                          soft=f.soft, effort=f"{f.peak_lin_g:.1f} g, {f.peak_dps:.0f} dps")
+                          soft=f.soft, effort=f"{f.peak_lin_g:.1f} g, {f.peak_dps:.0f} dps",
+                          probs=getattr(f, "probs", None))
 
     def paddle_dirs(self):
         """Live paddle (face normal, handle axis) in the world frame, or None until calibrated."""
@@ -165,6 +170,8 @@ class BoardInput:
         f = self.motion.early(self.link.board_to_pc)
         if f is None:
             return None
+        if f.probs is not None:                 # stroke CNN: the match weighs it with the ball's context
+            return self._event(f, f.cls, f.confidence)
         if f.cls is not None and f.confidence >= 0.60:
             return self._event(f, f.cls, f.confidence)
         return self._event(f, AUTO_CLASS, 1.0)

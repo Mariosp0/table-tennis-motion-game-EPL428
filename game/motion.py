@@ -184,6 +184,7 @@ class SwingFeatures:
     pc_onset: float            # onset on the PC clock
     cls: int | None = None     # recognised stroke 1..5 (None without examples)
     confidence: float = 0.0
+    probs: tuple | None = None # probabilities of strokes 1..5 from the stroke CNN (game/stroke_cnn.py)
 
 
 class MotionTracker:
@@ -193,6 +194,10 @@ class MotionTracker:
     def __init__(self) -> None:
         self.q = (1.0, 0.0, 0.0, 0.0)
         self.strokes = StrokeId()
+        # The stroke CNN trained on the recorded sessions (training/train_early.py); the
+        # few example swings in data/stroke_templates.json are only a fallback.
+        from .stroke_cnn import StrokeCNN
+        self.cnn = StrokeCNN()
         self.bias = (0.0, 0.0, 0.0)
         if TEMPLATES.exists():
             self.bias = tuple(json.loads(TEMPLATES.read_text()).get("bias", self.bias))
@@ -542,13 +547,20 @@ class MotionTracker:
         b = max(0.0, min(1.0, (dps - SOFT_DPS) / (FULL_DPS - SOFT_DPS)))
         contact = min(len(win) - 1, onset_pos + 24)          # about 120 ms after onset
         turn = _wrap(win[contact][4] - win[max(0, onset_pos - 10)][4])
-        # Stroke from the player's examples: the window up to 120 ms after onset is enough
-        # for the rotation axis; features() wants 250 ms, so pad with the last sample.
         raw = [r[2] for r in win]
-        raw += [raw[-1]] * max(0, onset_pos + 50 - len(raw))
-        guess = self.strokes.classify(features(raw, self.bias, onset_pos))
-        cls, conf = guess if guess else (None, 0.0)
+        probs = None
+        if self.cnn.ok:
+            # The stroke CNN on what has been seen of the swing so far (trained on cut windows).
+            from .stroke_cnn import window_from_raw
+            pr = self.cnn.probs(window_from_raw(raw, onset_pos))
+            probs = tuple(float(v) for v in pr)
+            cls, conf = int(pr.argmax()) + 1, float(pr.max())
+        else:
+            # Fallback: the player's example swings; features() wants 250 ms, so pad.
+            raw += [raw[-1]] * max(0, onset_pos + 50 - len(raw))
+            guess = self.strokes.classify(features(raw, self.bias, onset_pos))
+            cls, conf = guess if guess else (None, 0.0)
         f = SwingFeatures(lin, dps, 0.7 * a + 0.3 * b, lin < SOFT_LIN_G, turn,
-                          board_to_pc(win[onset_pos][1]), cls, conf)
+                          board_to_pc(win[onset_pos][1]), cls, conf, probs)
         self.last = f
         return f

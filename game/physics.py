@@ -27,6 +27,8 @@ NET_OVERHANG = 0.1525
 BALL_R = 0.02
 BALL_M = 0.0027                 # kg (only ratios matter below; kept for reference)
 FLOOR_Z = -0.76                 # table height
+SETTLE_VZ = 0.35                # m/s: a touch slower than this is rolling, not a bounce
+ROLL_DECEL = 0.6                # m/s^2: a rolling ball slows down on the table
 G = 9.81
 DRAG = 0.13                     # 1/m: a = -DRAG * |v| * v  (0.5 rho Cd A / m, Cd ~ 0.47)
 SPIN_REF = 300.0                # rad/s (~48 rev/s) for spin = 1 or side = 1
@@ -186,11 +188,21 @@ def step(b: Ball, dt: float = SUBSTEP, collide: bool = True) -> list[tuple[str, 
                 b.side *= 0.3
             events.append(("net", None))
 
-    # Table bounce.
+    # Table bounce. A touch too slow to bounce means the ball is rolling: it stays on the
+    # table and slows down, with no bounce event. Without this a settling ball "bounced"
+    # on every substep (240 times a second), each with a bounce sound.
     if b.vz < 0 and b.z <= BALL_R and abs(b.x) <= TABLE_W / 2 and 0.0 <= b.y <= TABLE_L:
         b.z = BALL_R
-        _bounce_table(b)
-        events.append(("bounce", side_of(b.y)))
+        if -b.vz < SETTLE_VZ:
+            b.vz = 0.0
+            vh = math.hypot(b.vx, b.vy)
+            if vh > 1e-6:
+                k = max(0.0, vh - ROLL_DECEL * dt) / vh
+                b.vx *= k
+                b.vy *= k
+        else:
+            _bounce_table(b)
+            events.append(("bounce", side_of(b.y)))
 
     if b.z < FLOOR_Z + BALL_R:
         b.alive = False
